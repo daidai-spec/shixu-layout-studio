@@ -1,0 +1,865 @@
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toPng } from 'html-to-image'
+import JSZip from 'jszip'
+import {
+  AlignCenter, AlignLeft, AlignRight, Archive, Bold, ChevronLeft, ChevronRight,
+  Download, Eraser, FileDown, Heading1, Heading2, Heading3, ImagePlus, Italic,
+  LayoutTemplate, Minus, Palette, Pilcrow, Redo2, Save, Settings2, Sparkles,
+  Strikethrough, Type, Underline, Upload, X,
+} from 'lucide-react'
+import { backgroundOptions, defaultDraft, presets, STORAGE_KEY } from './defaults'
+import { CANVAS_WIDTH, Card, canvasHeight, fontStack, textureClass } from './Card'
+import { markdownToHtml } from './markdown'
+import { paginate, setMeasureHtml } from './pagination'
+import type { Draft } from './types'
+
+type Tab = 'content' | 'style' | 'layout'
+type DraftPatch = Partial<Draft>
+const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
+
+function readDraft(): Draft {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY)
+    if (saved) return { ...defaultDraft, ...JSON.parse(saved) }
+
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index)
+      if (!key || key === STORAGE_KEY || !key.endsWith('-draft-v1')) continue
+      const value = localStorage.getItem(key)
+      if (!value) continue
+      const parsed = JSON.parse(value)
+      if (parsed && typeof parsed === 'object' && 'content' in parsed && 'contentImages' in parsed) {
+        localStorage.setItem(STORAGE_KEY, value)
+        return { ...defaultDraft, ...parsed }
+      }
+    }
+
+    return defaultDraft
+  } catch {
+    return defaultDraft
+  }
+}
+
+function downloadDataUrl(dataUrl: string, filename: string) {
+  const link = document.createElement('a')
+  link.download = filename
+  link.href = dataUrl
+  link.click()
+}
+
+async function dataUrlToBlob(dataUrl: string) {
+  return await (await fetch(dataUrl)).blob()
+}
+
+async function optimizeImage(file: File, maxSide: number, quality: number) {
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const image = new Image()
+    image.src = objectUrl
+    await image.decode()
+    const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height)
+    return {
+      data: canvas.toDataURL('image/webp', quality),
+      width: canvas.width,
+      height: canvas.height,
+    }
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
+function textareaPointFromDrop(textarea: HTMLTextAreaElement, clientX: number, clientY: number) {
+  const style = window.getComputedStyle(textarea)
+  const rect = textarea.getBoundingClientRect()
+  const paddingLeft = parseFloat(style.paddingLeft) || 0
+  const paddingRight = parseFloat(style.paddingRight) || 0
+  const paddingTop = parseFloat(style.paddingTop) || 0
+  const fontSize = parseFloat(style.fontSize) || 13
+  const lineHeight = Number.isNaN(parseFloat(style.lineHeight)) ? fontSize * 1.7 : parseFloat(style.lineHeight)
+  const canvas = document.createElement('canvas')
+  const context = canvas.getContext('2d')
+  if (context) context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+  const charWidth = context?.measureText('字').width || fontSize
+  const columns = Math.max(1, Math.floor((textarea.clientWidth - paddingLeft - paddingRight) / charWidth))
+  const visualRow = Math.max(0, Math.floor((clientY - rect.top - paddingTop + textarea.scrollTop) / lineHeight))
+  const visualColumn = Math.max(0, Math.floor((clientX - rect.left - paddingLeft + textarea.scrollLeft) / charWidth))
+  const lines = textarea.value.split('\n')
+  let sourceOffset = 0
+  let rowsPassed = 0
+
+  for (const line of lines) {
+    const wrappedRows = Math.max(1, Math.ceil(Math.max(1, line.length) / columns))
+    if (visualRow < rowsPassed + wrappedRows) {
+      const rowInLine = visualRow - rowsPassed
+      return sourceOffset + Math.min(line.length, rowInLine * columns + visualColumn)
+    }
+    rowsPassed += wrappedRows
+    sourceOffset += line.length + 1
+  }
+  return textarea.value.length
+}
+
+function App() {
+  const [draft, setDraft] = useState<Draft>(readDraft)
+  const [pages, setPages] = useState<string[]>([draft.content])
+  const [currentPage, setCurrentPage] = useState(0)
+  const [tab, setTab] = useState<Tab>('content')
+  const [saved, setSaved] = useState(true)
+  const [busy, setBusy] = useState('')
+  const [fontName, setFontName] = useState('')
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
+  const [editorDropActive, setEditorDropActive] = useState(false)
+  const editorRef = useRef<HTMLTextAreaElement>(null)
+  const contentImageInputRef = useRef<HTMLInputElement>(null)
+  const contentImagePoint = useRef(0)
+  const firstMeasureRef = useRef<HTMLElement>(null)
+  const regularMeasureRef = useRef<HTMLElement>(null)
+  const exportRefs = useRef<(HTMLDivElement | null)[]>([])
+  const paginationTimer = useRef<number>()
+
+  const patch = useCallback((next: DraftPatch) => {
+    setDraft(value => ({ ...value, ...next }))
+    setSaved(false)
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(draft))
+        setSaved(true)
+      } catch {
+        setSaved(false)
+      }
+    }, 450)
+    return () => window.clearTimeout(timer)
+  }, [draft])
+
+  const repaginate = useCallback(() => {
+    const first = firstMeasureRef.current
+    const regular = regularMeasureRef.current
+    if (!first || !regular) return
+    const next = paginate(draft.content, (source, firstPage) => {
+      const element = firstPage ? first : regular
+      setMeasureHtml(element, source, draft.contentImages)
+      return element.scrollHeight <= element.clientHeight + 1
+    })
+    setPages(next)
+    setCurrentPage(page => Math.min(page, next.length - 1))
+  }, [draft])
+
+  useEffect(() => {
+    window.clearTimeout(paginationTimer.current)
+    paginationTimer.current = window.setTimeout(repaginate, 120)
+    return () => window.clearTimeout(paginationTimer.current)
+  }, [repaginate])
+
+  useEffect(() => {
+    document.fonts.ready.then(repaginate)
+  }, [repaginate])
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const previewScale = useMemo(() => {
+    const height = canvasHeight(draft)
+    const mobile = viewportWidth <= 620
+    const availableWidth = mobile ? Math.max(260, viewportWidth - 58) : 620
+    const availableHeight = mobile ? 650 : 760
+    const maxScale = mobile ? 0.82 : 0.96
+    return Math.min(maxScale, availableWidth / CANVAS_WIDTH, availableHeight / height)
+  }, [draft, viewportWidth])
+
+  const targetSize = useMemo(() => {
+    if (draft.ratio === 'custom') return { width: draft.customWidth, height: draft.customHeight }
+    const [w, h] = draft.ratio.split(':').map(Number)
+    return { width: 1080, height: Math.round(1080 * h / w) }
+  }, [draft.ratio, draft.customWidth, draft.customHeight])
+
+  const usedContentImages = useMemo(
+    () => Object.entries(draft.contentImages).filter(([id]) => draft.content.includes(`{{image:${id}}}`)),
+    [draft.content, draft.contentImages],
+  )
+
+  const insert = (before: string, after = '', placeholder = '文字') => {
+    const textarea = editorRef.current
+    if (!textarea) return
+    const start = textarea.selectionStart
+    const end = textarea.selectionEnd
+    const selected = draft.content.slice(start, end) || placeholder
+    const content = `${draft.content.slice(0, start)}${before}${selected}${after}${draft.content.slice(end)}`
+    patch({ content })
+    requestAnimationFrame(() => {
+      textarea.focus()
+      textarea.setSelectionRange(start + before.length, start + before.length + selected.length)
+    })
+  }
+
+  const insertHeading = (level: number) => {
+    const textarea = editorRef.current
+    if (!textarea) return
+    const start = textarea.selectionStart
+    const lineStart = draft.content.lastIndexOf('\n', start - 1) + 1
+    patch({ content: `${draft.content.slice(0, lineStart)}${'#'.repeat(level)} ${draft.content.slice(lineStart)}` })
+    requestAnimationFrame(() => textarea.focus())
+  }
+
+  const insertPageBreak = () => {
+    const textarea = editorRef.current
+    if (!textarea) return
+    const point = textarea.selectionStart
+    const marker = '\n\n<!-- page-break -->\n\n'
+    patch({ content: draft.content.slice(0, point) + marker + draft.content.slice(point) })
+    requestAnimationFrame(() => {
+      textarea.focus()
+      textarea.setSelectionRange(point + marker.length, point + marker.length)
+    })
+  }
+
+  const setCoverFromFile = async (file: File) => {
+    if (!file.type.startsWith('image/')) return
+    try {
+      const optimized = await optimizeImage(file, 2400, 0.9)
+      patch({ cover: optimized.data })
+    } catch {
+      alert('封面图片读取失败，请换一张图片重试。')
+    }
+  }
+
+  const onCover = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (file) await setCoverFromFile(file)
+    event.target.value = ''
+  }
+
+  const onCoverPaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
+    const file = Array.from(event.clipboardData.files).find(item => item.type.startsWith('image/'))
+    if (!file) return
+    event.preventDefault()
+    void setCoverFromFile(file)
+  }
+
+  const onCoverDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const file = Array.from(event.dataTransfer.files).find(item => item.type.startsWith('image/'))
+    if (file) void setCoverFromFile(file)
+  }
+
+  const onFont = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    const data = await file.arrayBuffer()
+    const face = new FontFace('ShiXuCustom', data)
+    await face.load()
+    document.fonts.add(face)
+    setFontName(file.name)
+    patch({ fontFamily: 'custom' })
+    repaginate()
+  }
+
+  const onBackgroundImage = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    try {
+      const optimized = await optimizeImage(file, 2400, 0.9)
+      patch({ backgroundImage: optimized.data })
+    } catch {
+      alert('背景图片读取失败，请换一张图片重试。')
+    } finally {
+      event.target.value = ''
+    }
+  }
+
+  const chooseContentImage = () => {
+    contentImagePoint.current = editorRef.current?.selectionStart ?? draft.content.length
+    contentImageInputRef.current?.click()
+  }
+
+  const insertContentImageFile = async (file: File, point: number) => {
+    try {
+      const optimized = await optimizeImage(file, 1800, 0.88)
+      const id = `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+      const marker = `\n\n{{image:${id}}}\n\n`
+      setDraft(value => ({
+        ...value,
+        content: value.content.slice(0, point) + marker + value.content.slice(point),
+        contentImages: {
+          ...value.contentImages,
+          [id]: {
+            data: optimized.data,
+            ratio: '4:3',
+            fit: 'fill',
+            naturalWidth: optimized.width,
+            naturalHeight: optimized.height,
+          },
+        },
+      }))
+      setSaved(false)
+      requestAnimationFrame(() => {
+        const caret = point + marker.length
+        editorRef.current?.focus()
+        editorRef.current?.setSelectionRange(caret, caret)
+      })
+    } catch {
+      alert('正文图片读取失败，请换一张图片重试。')
+    }
+  }
+
+  const onContentImage = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (file) await insertContentImageFile(file, contentImagePoint.current)
+    event.target.value = ''
+  }
+
+  const onEditorPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const file = Array.from(event.clipboardData.items)
+      .find(item => item.kind === 'file' && item.type.startsWith('image/'))
+      ?.getAsFile()
+    if (!file) return
+    event.preventDefault()
+    void insertContentImageFile(file, event.currentTarget.selectionStart)
+  }
+
+  const moveContentImageMarker = (id: string, requestedPoint: number) => {
+    setDraft(value => {
+      const marker = `{{image:${id}}}`
+      const oldPoint = value.content.indexOf(marker)
+      if (oldPoint < 0) return value
+      let point = requestedPoint
+      let content = value.content.slice(0, oldPoint) + value.content.slice(oldPoint + marker.length)
+      if (oldPoint < point) point -= marker.length
+      point = Math.max(0, Math.min(content.length, point))
+      const insertion = `\n\n${marker}\n\n`
+      content = content.slice(0, point) + insertion + content.slice(point)
+      return { ...value, content }
+    })
+    setSaved(false)
+  }
+
+  const onEditorDrop = (event: React.DragEvent<HTMLTextAreaElement>) => {
+    const id = event.dataTransfer.getData(CONTENT_IMAGE_DRAG_TYPE)
+    const file = Array.from(event.dataTransfer.files).find(item => item.type.startsWith('image/'))
+    if (!id && !file) return
+    event.preventDefault()
+    setEditorDropActive(false)
+    const point = textareaPointFromDrop(event.currentTarget, event.clientX, event.clientY)
+    if (id) moveContentImageMarker(id, point)
+    else if (file) void insertContentImageFile(file, point)
+  }
+
+  const onContentImageDragStart = (event: React.DragEvent<HTMLImageElement>, id: string) => {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData(CONTENT_IMAGE_DRAG_TYPE, id)
+  }
+
+  const updateContentImage = (id: string, changes: Partial<Draft['contentImages'][string]>) => {
+    const image = draft.contentImages[id]
+    if (!image) return
+    patch({
+      contentImages: {
+        ...draft.contentImages,
+        [id]: { ...image, ...changes },
+      },
+    })
+  }
+
+  const removeContentImage = (id: string) => {
+    const nextImages = { ...draft.contentImages }
+    delete nextImages[id]
+    const marker = `{{image:${id}}}`
+    const removedAt = draft.content.indexOf(marker)
+    let content = draft.content.replace(new RegExp(`\\n*\\{\\{image:${id}\\}\\}\\n*`, 'g'), '\n\n')
+
+    if (removedAt >= 0) {
+      const pageBreakPattern = /<!--\s*page-break\s*-->/gi
+      const candidates = [...content.matchAll(pageBreakPattern)]
+      const nearby = candidates
+        .map(match => ({ index: match.index ?? 0, text: match[0] }))
+        .filter(match => Math.abs(match.index - removedAt) <= 320)
+        .sort((a, b) => Math.abs(a.index - removedAt) - Math.abs(b.index - removedAt))[0]
+      if (nearby) {
+        content = content.slice(0, nearby.index) + content.slice(nearby.index + nearby.text.length)
+      }
+    }
+
+    content = content
+      .replace(/(?:\n[ \t]*){3,}/g, '\n\n')
+      .trim()
+
+    patch({
+      content,
+      contentImages: nextImages,
+    })
+  }
+
+  const renderPage = async (index: number) => {
+    const node = exportRefs.current[index]
+    if (!node) throw new Error('导出画布尚未就绪')
+    await document.fonts.ready
+    return await toPng(node, {
+      cacheBust: true,
+      pixelRatio: targetSize.width / CANVAS_WIDTH,
+      width: CANVAS_WIDTH,
+      height: canvasHeight(draft),
+      canvasWidth: CANVAS_WIDTH,
+      canvasHeight: CANVAS_WIDTH * targetSize.height / targetSize.width,
+      backgroundColor: draft.background.startsWith('#') ? draft.background : '#ffffff',
+    })
+  }
+
+  const exportOne = async () => {
+    try {
+      setBusy('正在生成高清图片…')
+      const url = await renderPage(currentPage)
+      downloadDataUrl(url, `拾序-${String(currentPage + 1).padStart(2, '0')}.png`)
+    } catch (error) {
+      alert(error instanceof Error ? error.message : '导出失败')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const exportAll = async () => {
+    try {
+      setBusy(`正在打包 0/${pages.length}`)
+      const zip = new JSZip()
+      for (let index = 0; index < pages.length; index++) {
+        setBusy(`正在打包 ${index + 1}/${pages.length}`)
+        const url = await renderPage(index)
+        zip.file(`拾序-${String(index + 1).padStart(2, '0')}.png`, await dataUrlToBlob(url))
+      }
+      const blob = await zip.generateAsync({ type: 'blob' })
+      const url = URL.createObjectURL(blob)
+      downloadDataUrl(url, `拾序-${draft.title || '小红书长图'}.zip`)
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      alert(error instanceof Error ? error.message : '批量导出失败')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const resetDraft = () => {
+    if (window.confirm('恢复示例内容和默认设置？当前草稿将被覆盖。')) {
+      setDraft(defaultDraft)
+      setCurrentPage(0)
+    }
+  }
+
+  const clearContent = () => {
+    if (window.confirm('清空标题、作者、分类、封面和正文？版式设置会保留。')) {
+      patch({ title: '', author: '', category: '', cover: '', content: '', contentImages: {} })
+      setCurrentPage(0)
+    }
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark">拾</span>
+          <div><strong>拾序</strong><span>小红书排版工作台</span></div>
+        </div>
+        <div className="top-actions">
+          <span className={`save-state ${saved ? 'is-saved' : ''}`}>
+            {saved ? <><Save size={14} /> 草稿已保存</> : <><Redo2 size={14} /> 保存中</>}
+          </span>
+          <button className="button ghost" onClick={clearContent}><Eraser size={16} /> 清空</button>
+          <button className="button ghost sample-button" onClick={resetDraft}><Sparkles size={16} /> 恢复示例</button>
+          <button className="button primary" onClick={exportAll} disabled={Boolean(busy)}>
+            <Archive size={17} /> 导出全部
+          </button>
+        </div>
+      </header>
+
+      <main className="workspace">
+        <section className="preview-panel">
+          <div className="section-heading">
+            <div><span className="eyebrow">LIVE PREVIEW</span><h2>实时预览</h2></div>
+            <span className="resolution">{targetSize.width} × {targetSize.height} px</span>
+          </div>
+
+          <div className="preview-stage">
+            <div
+              className="preview-frame"
+              style={{
+                width: CANVAS_WIDTH * previewScale,
+                height: canvasHeight(draft) * previewScale,
+              }}
+            >
+              <div style={{ transform: `scale(${previewScale})`, transformOrigin: 'top left' }}>
+                <Card
+                  draft={draft}
+                  page={pages[currentPage] || ''}
+                  index={currentPage}
+                  total={pages.length}
+                  onImageResize={(id, size) => updateContentImage(id, size)}
+                  onImageDelete={removeContentImage}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="page-nav">
+            <button onClick={() => setCurrentPage(p => Math.max(0, p - 1))} disabled={currentPage === 0} aria-label="上一页">
+              <ChevronLeft size={18} />
+            </button>
+            <div className="page-dots">
+              {pages.map((_, index) => (
+                <button
+                  key={index}
+                  className={index === currentPage ? 'active' : ''}
+                  onClick={() => setCurrentPage(index)}
+                  aria-label={`第 ${index + 1} 页`}
+                />
+              ))}
+            </div>
+            <span>{currentPage + 1} / {pages.length}</span>
+            <button onClick={() => setCurrentPage(p => Math.min(pages.length - 1, p + 1))} disabled={currentPage === pages.length - 1} aria-label="下一页">
+              <ChevronRight size={18} />
+            </button>
+          </div>
+
+          <div className="preview-actions">
+            <button className="button secondary" onClick={exportOne} disabled={Boolean(busy)}>
+              <Download size={17} /> 下载当前页
+            </button>
+            <button className="button primary" onClick={exportAll} disabled={Boolean(busy)}>
+              <FileDown size={17} /> {busy || `下载全部 ${pages.length} 页`}
+            </button>
+          </div>
+        </section>
+
+        <section className="editor-panel">
+          <nav className="tabs">
+            <button className={tab === 'content' ? 'active' : ''} onClick={() => setTab('content')}><Pilcrow size={16} /> 内容</button>
+            <button className={tab === 'style' ? 'active' : ''} onClick={() => setTab('style')}><Palette size={16} /> 样式</button>
+            <button className={tab === 'layout' ? 'active' : ''} onClick={() => setTab('layout')}><Settings2 size={16} /> 版面</button>
+          </nav>
+
+          <div className="panel-scroll">
+            {tab === 'content' && (
+              <>
+                <div className="panel-title"><div><span className="eyebrow">CONTENT</span><h2>写下你的内容</h2></div><span>{draft.content.length} 字符</span></div>
+                <div className="field-grid two">
+                  <label><span>标题</span><input value={draft.title} onChange={e => patch({ title: e.target.value })} /></label>
+                  <label><span>作者</span><input value={draft.author} onChange={e => patch({ author: e.target.value })} /></label>
+                </div>
+                <label><span>内容分类</span><input value={draft.category} onChange={e => patch({ category: e.target.value })} placeholder="例如：生活方式" /></label>
+                <div
+                  className="cover-field"
+                  tabIndex={0}
+                  onPaste={onCoverPaste}
+                  onDrop={onCoverDrop}
+                  onDragOver={event => event.preventDefault()}
+                  onClick={event => event.currentTarget.focus()}
+                  title="点击此区域后可粘贴图片，也可直接拖入图片"
+                >
+                  <div>
+                    <span className="label-text">封面图片</span>
+                    <small>支持点击选择、Ctrl+V 粘贴或拖拽上传</small>
+                  </div>
+                  {draft.cover ? (
+                    <div className="cover-thumb"><img src={draft.cover} alt="" /><button onClick={() => patch({ cover: '' })}><X size={14} /></button></div>
+                  ) : (
+                    <label className="upload-button"><ImagePlus size={16} /> 上传封面<input type="file" accept="image/*" onChange={onCover} /></label>
+                  )}
+                </div>
+
+                <section className="content-image-module">
+                  <div className="content-image-module-head">
+                    <div>
+                      <strong>正文图片</strong>
+                      <small>可上传、粘贴或拖入正文；拖动缩略图可重新定位</small>
+                    </div>
+                    <button type="button" className="button image-upload-action" onClick={chooseContentImage}>
+                      <ImagePlus size={16} /> 上传并插入
+                    </button>
+                    <input ref={contentImageInputRef} className="hidden-file-input" type="file" accept="image/*" onChange={onContentImage} />
+                  </div>
+                  {usedContentImages.length > 0 && (
+                    <div className="content-image-library">
+                      <div className="inline-image-heading"><strong>已插入图片</strong><span>{usedContentImages.length} 张</span></div>
+                      {usedContentImages.map(([id, image], index) => (
+                        <div className="inline-image-row" key={id}>
+                          <img
+                            src={image.data}
+                            alt={`正文图片 ${index + 1}`}
+                            draggable
+                            onDragStart={event => onContentImageDragStart(event, id)}
+                            title="拖动到正文编辑器可改变图片位置"
+                          />
+                          <div className="inline-image-controls">
+                            <label><span>占位比例</span><select value={image.ratio} onChange={e => updateContentImage(id, { ratio: e.target.value, widthPercent: undefined, heightPx: undefined })}>
+                              <option value="auto">原图比例</option><option value="1:1">1:1</option><option value="4:3">4:3</option>
+                              <option value="3:4">3:4</option><option value="3:2">3:2</option><option value="2:3">2:3</option>
+                              <option value="16:9">16:9</option><option value="9:16">9:16</option><option value="3:5">3:5</option>
+                            </select></label>
+                            <div className="manual-size-readout">
+                              <span>手动尺寸</span>
+                              <strong>{image.widthPercent && image.heightPx ? `${image.widthPercent}% × ${image.heightPx}px` : '未调整'}</strong>
+                            </div>
+                            <div className="image-fit-field">
+                              <span>填充方式</span>
+                              <div className="image-fit-options">
+                                {[
+                                  ['fill', '填充'],
+                                  ['fit', '适应'],
+                                  ['tile', '平铺'],
+                                ].map(([value, label]) => {
+                                  const normalized = image.fit === 'cover' ? 'fill' : image.fit === 'contain' ? 'fit' : image.fit
+                                  return (
+                                    <button
+                                      type="button"
+                                      key={value}
+                                      className={normalized === value ? 'active' : ''}
+                                      onClick={() => updateContentImage(id, { fit: value as Draft['contentImages'][string]['fit'] })}
+                                    >
+                                      {label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                          <button className="remove-inline-image" type="button" onClick={() => removeContentImage(id)} title="删除这张正文图片"><X size={15} /></button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                <div className="editor-box">
+                  <div className="toolbar">
+                    <button onClick={() => insertHeading(1)} title="一级标题"><Heading1 size={17} /></button>
+                    <button onClick={() => insertHeading(2)} title="二级标题"><Heading2 size={17} /></button>
+                    <button onClick={() => insertHeading(3)} title="三级标题"><Heading3 size={17} /></button>
+                    <i />
+                    <button onClick={() => insert('**', '**')} title="加粗"><Bold size={16} /></button>
+                    <button onClick={() => insert('*', '*')} title="斜体"><Italic size={16} /></button>
+                    <button onClick={() => insert('__', '__')} title="下划线"><Underline size={16} /></button>
+                    <button onClick={() => insert('~~', '~~')} title="删除线"><Strikethrough size={16} /></button>
+                    <i />
+                    {['#e85d4a', '#3b82f6', '#16a34a', '#9333ea'].map(color => (
+                      <button key={color} className="color-dot" style={{ '--dot': color } as React.CSSProperties} onClick={() => insert(`{${color}|`, '}')} title={`插入${color}文字`} />
+                    ))}
+                    <button className="page-break-button" onClick={insertPageBreak}><Minus size={15} /> 分页</button>
+                  </div>
+                  <textarea
+                    ref={editorRef}
+                    className={editorDropActive ? 'is-drop-active' : ''}
+                    value={draft.content}
+                    onChange={e => patch({ content: e.target.value })}
+                    onPaste={onEditorPaste}
+                    onDrop={onEditorDrop}
+                    onDragEnter={event => {
+                      if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
+                        event.preventDefault()
+                        setEditorDropActive(true)
+                      }
+                    }}
+                    onDragOver={event => {
+                      if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
+                        event.preventDefault()
+                        event.dataTransfer.dropEffect = event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE) ? 'move' : 'copy'
+                      }
+                    }}
+                    onDragLeave={event => {
+                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setEditorDropActive(false)
+                    }}
+                    spellCheck={false}
+                    placeholder="支持 Markdown；可粘贴图片、拖入本地图片，或把上方缩略图拖到任意位置…"
+                  />
+                </div>
+                <p className="hint"><Sparkles size={14} /> 内容会按成品 DOM 的真实高度自动分页；手动分页优先级更高。</p>
+              </>
+            )}
+
+            {tab === 'style' && (
+              <>
+                <div className="panel-title"><div><span className="eyebrow">STYLE</span><h2>定制视觉风格</h2></div></div>
+                <fieldset>
+                  <legend>风格预设</legend>
+                  <div className="preset-grid">
+                    {[
+                      ['memo', '经典备忘录', '横线暖白'],
+                      ['modern', '现代笔记', '留白简约'],
+                      ['vintage', '复古纸张', '纸感宋体'],
+                      ['fresh', '简约清新', '豆绿点阵'],
+                      ['diary', '温暖日记', '雾粉手写'],
+                    ].map(([key, name, desc]) => (
+                      <button key={key} onClick={() => patch(presets[key])}><LayoutTemplate size={18} /><strong>{name}</strong><span>{desc}</span></button>
+                    ))}
+                  </div>
+                </fieldset>
+                <fieldset>
+                  <legend>背景颜色</legend>
+                  <div className="swatches">
+                    {backgroundOptions.map(option => (
+                      <button
+                        key={option.value}
+                        className={draft.background === option.value ? 'active' : ''}
+                        style={{ background: option.value }}
+                        onClick={() => patch({ background: option.value })}
+                        title={option.label}
+                      />
+                    ))}
+                  </div>
+                </fieldset>
+                <div className="field-grid two">
+                  <label><span>背景纹理</span><select value={draft.texture} onChange={e => patch({ texture: e.target.value as Draft['texture'] })}>
+                    <option value="none">无纹理</option><option value="paper">纸张</option><option value="dots">点阵</option>
+                    <option value="lines">横线</option><option value="grid">网格</option><option value="notebook">笔记本</option><option value="sticky">便笺</option>
+                  </select></label>
+                  <label><span>字体</span><select value={draft.fontFamily} onChange={e => patch({ fontFamily: e.target.value })}>
+                    <option value="system">系统黑体</option><option value="serif">宋体</option><option value="kai">楷体</option>
+                    <option value="custom" disabled={!fontName}>自定义字体{fontName ? ` · ${fontName}` : ''}</option>
+                  </select></label>
+                </div>
+                <div className="background-upload">
+                  <div>
+                    <span className="label-text">本地背景图片</span>
+                    <small>图片仅在当前浏览器本地处理，不会上传服务器</small>
+                  </div>
+                  {draft.backgroundImage ? (
+                    <div className="background-thumb">
+                      <img src={draft.backgroundImage} alt="已上传的背景" />
+                      <button type="button" onClick={() => patch({ backgroundImage: '' })}><X size={14} /> 移除</button>
+                    </div>
+                  ) : (
+                    <label className="upload-button background-button">
+                      <ImagePlus size={16} /> 上传背景
+                      <input type="file" accept="image/*" onChange={onBackgroundImage} />
+                    </label>
+                  )}
+                </div>
+                {draft.backgroundImage && (
+                  <label><span>背景适配方式</span><select value={draft.backgroundFit} onChange={e => patch({ backgroundFit: e.target.value as Draft['backgroundFit'] })}>
+                    <option value="cover">铺满画布（推荐）</option>
+                    <option value="contain">完整显示</option>
+                    <option value="fill">拉伸填充</option>
+                  </select></label>
+                )}
+                <label className="font-upload"><span><Upload size={16} /> 上传本地字体</span><small>支持 TTF / OTF / WOFF / WOFF2，仅在当前浏览器会话使用</small><input type="file" accept=".ttf,.otf,.woff,.woff2" onChange={onFont} /></label>
+                <div className="field-grid two">
+                  <label><span>字号 <b>{draft.fontSize}px</b></span><input type="range" min="12" max="24" value={draft.fontSize} onChange={e => patch({ fontSize: Number(e.target.value) })} /></label>
+                  <label><span>行高 <b>{draft.lineHeight.toFixed(1)}</b></span><input type="range" min="1.2" max="2.5" step="0.1" value={draft.lineHeight} onChange={e => patch({ lineHeight: Number(e.target.value) })} /></label>
+                </div>
+                <label><span>水印文字</span><input value={draft.watermark} onChange={e => patch({ watermark: e.target.value })} placeholder="可选，例如 @你的账号" /></label>
+              </>
+            )}
+
+            {tab === 'layout' && (
+              <>
+                <div className="panel-title"><div><span className="eyebrow">LAYOUT</span><h2>控制页面模块</h2></div></div>
+                <fieldset>
+                  <legend>首屏模块</legend>
+                  <div className="toggle-list">
+                    {[
+                      ['showCover', '显示封面'], ['showTitle', '显示标题'], ['showAuthor', '显示作者'],
+                      ['showCategory', '显示分类'], ['showFooter', '显示页脚'], ['showPageNumber', '显示页码'],
+                      ['headerEnabled', '显示固定页眉'],
+                    ].map(([key, label]) => (
+                      <label key={key}><span>{label}</span><input type="checkbox" checked={Boolean(draft[key as keyof Draft])} onChange={e => patch({ [key]: e.target.checked })} /></label>
+                    ))}
+                  </div>
+                  <div className="module-detail-fields">
+                    {draft.showFooter && <label><span>页脚内容</span><input value={draft.footerText} onChange={e => patch({ footerText: e.target.value })} placeholder="输入页脚文字" /></label>}
+                    {(draft.showAuthor || draft.showCategory) && (
+                      <label><span>作者与分类字号 <b>{draft.metaFontSize}px</b></span><input type="range" min="9" max="22" value={draft.metaFontSize} onChange={e => patch({ metaFontSize: Number(e.target.value) })} /></label>
+                    )}
+                  </div>
+                </fieldset>
+                <fieldset>
+                  <legend>图片比例</legend>
+                  <div className="ratio-grid">
+                    {(['2:3', '3:4', '3:5', '1:1', '4:3', '16:9', '9:16', 'custom'] as const).map(ratio => (
+                      <button key={ratio} className={draft.ratio === ratio ? 'active' : ''} onClick={() => patch({ ratio })}>
+                        <span className={`ratio-icon r-${ratio.replace(':', '-')}`} />{ratio === 'custom' ? '自定义' : ratio}
+                      </button>
+                    ))}
+                  </div>
+                  {draft.ratio === 'custom' && <div className="custom-size">
+                    <label><span>宽度</span><input type="number" min="300" max="3000" value={draft.customWidth} onChange={e => patch({ customWidth: Number(e.target.value) })} /></label>
+                    <X size={14} />
+                    <label><span>高度</span><input type="number" min="300" max="4000" value={draft.customHeight} onChange={e => patch({ customHeight: Number(e.target.value) })} /></label>
+                  </div>}
+                </fieldset>
+                <fieldset>
+                  <legend>页眉设置</legend>
+                  {draft.headerEnabled && <>
+                    <label><span>页眉文字</span><input value={draft.headerText} onChange={e => patch({ headerText: e.target.value })} /></label>
+                    <div className="align-buttons">
+                      {[
+                        ['left', AlignLeft], ['center', AlignCenter], ['right', AlignRight],
+                      ].map(([align, Icon]) => <button key={String(align)} className={draft.headerAlign === align ? 'active' : ''} onClick={() => patch({ headerAlign: align as Draft['headerAlign'] })}><Icon size={17} /></button>)}
+                    </div>
+                  </>}
+                  {!draft.headerEnabled && <p className="fieldset-empty">请先在“首屏模块”中开启固定页眉。</p>}
+                </fieldset>
+              </>
+            )}
+          </div>
+        </section>
+      </main>
+
+      <div className="measure-stage" aria-hidden="true">
+        <MeasureCard draft={draft} first articleRef={firstMeasureRef} />
+        <MeasureCard draft={draft} articleRef={regularMeasureRef} />
+      </div>
+      <div className="export-stage" aria-hidden="true">
+        {pages.map((page, index) => (
+          <Card
+            key={`${index}-${page.slice(0, 12)}`}
+            ref={node => { exportRefs.current[index] = node }}
+            draft={draft}
+            page={page}
+            index={index}
+            total={pages.length}
+            exportMode
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function MeasureCard({ draft, first = false, articleRef }: { draft: Draft; first?: boolean; articleRef: React.RefObject<HTMLElement> }) {
+  return (
+    <div
+      className={`shixu-card measure-card ${textureClass(draft.texture)}`}
+      style={{
+        width: CANVAS_WIDTH,
+        height: canvasHeight(draft),
+        background: draft.background,
+        backgroundImage: draft.backgroundImage ? `url("${draft.backgroundImage}")` : undefined,
+        backgroundSize: draft.backgroundFit === 'fill' ? '100% 100%' : draft.backgroundFit,
+        backgroundPosition: 'center',
+        backgroundRepeat: 'no-repeat',
+        fontFamily: fontStack(draft.fontFamily),
+      }}
+    >
+      {draft.headerEnabled && <div className="card-header">{draft.headerText}</div>}
+      <div className="card-main">
+        {first && draft.showCover && draft.cover && <div className="cover-wrap"><img src={draft.cover} alt="" /></div>}
+        {first && (draft.showCategory || draft.showTitle || draft.showAuthor) && (
+          <div className="meta-block">
+            {draft.showCategory && draft.category && <span className="category-pill" style={{ fontSize: draft.metaFontSize }}>{draft.category}</span>}
+            {draft.showTitle && draft.title && <h1 className="post-title">{draft.title}</h1>}
+            {draft.showAuthor && draft.author && <p className="author-line" style={{ fontSize: draft.metaFontSize }}>by {draft.author}</p>}
+          </div>
+        )}
+        <article ref={articleRef} className="markdown-body measure-article" style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }} />
+      </div>
+      {(draft.showFooter || draft.showPageNumber) && <div className="card-footer"><span>{draft.showFooter ? draft.footerText : ''}</span><span>{draft.showPageNumber ? '01 / 01' : ''}</span></div>}
+    </div>
+  )
+}
+
+export default App
