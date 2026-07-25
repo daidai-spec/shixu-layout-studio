@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react'
+import type { BackgroundGradientStop, Draft } from './types'
 
 const FALLBACK_TEXT_COLOR = '#302e2b'
+const FALLBACK_BACKGROUND_COLOR = '#fffdf8'
 
 export interface RgbColor {
   r: number
@@ -19,14 +21,14 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, Math.round(value)))
 }
 
-export function normalizeHexColor(value: string | undefined) {
-  if (!value) return FALLBACK_TEXT_COLOR
-  if (/^#[0-9a-fA-F]{6}$/.test(value)) return value
+export function normalizeHexColor(value: string | undefined, fallback = FALLBACK_TEXT_COLOR) {
+  if (!value) return fallback
+  if (/^#[0-9a-fA-F]{6}$/.test(value)) return value.toUpperCase()
   if (/^#[0-9a-fA-F]{3}$/.test(value)) {
     const [, r, g, b] = value
-    return `#${r}${r}${g}${g}${b}${b}`
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase()
   }
-  return FALLBACK_TEXT_COLOR
+  return fallback
 }
 
 export function hexToRgb(hex: string | undefined): RgbColor {
@@ -102,4 +104,32 @@ export function cardColorVars(textColor: string | undefined): CSSProperties {
     '--card-soft': rgba(color, 0.18),
     '--card-softer': rgba(color, 0.08),
   } as CSSProperties
+}
+
+export function normalizeGradientStops(stops: BackgroundGradientStop[] | undefined): BackgroundGradientStop[] {
+  const normalized = (stops || [])
+    .map((stop, index) => ({
+      id: stop.id || `stop_${index}`,
+      color: normalizeHexColor(stop.color, index === 0 ? '#fff7ed' : '#ffe4e6'),
+      position: clamp(stop.position, 0, 100),
+    }))
+    .sort((a, b) => a.position - b.position)
+
+  if (normalized.length >= 2) return normalized
+
+  return [
+    { id: 'bg_start', color: '#fff7ed', position: 0 },
+    { id: 'bg_end', color: '#ffe4e6', position: 100 },
+  ]
+}
+
+export function gradientBackground(angle: number | undefined, stops: BackgroundGradientStop[] | undefined) {
+  const normalizedAngle = clamp(angle ?? 145, 0, 360)
+  const normalizedStops = normalizeGradientStops(stops)
+  return `linear-gradient(${normalizedAngle}deg, ${normalizedStops.map(stop => `${stop.color} ${stop.position}%`).join(', ')})`
+}
+
+export function backgroundPaint(draft: Pick<Draft, 'background' | 'backgroundMode' | 'backgroundGradientAngle' | 'backgroundGradientStops'>) {
+  if (draft.backgroundMode === 'gradient') return gradientBackground(draft.backgroundGradientAngle, draft.backgroundGradientStops)
+  return normalizeHexColor(draft.background, FALLBACK_BACKGROUND_COLOR)
 }

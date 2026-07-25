@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useRef } from 'react'
 import type { Draft } from './types'
-import { cardColorVars } from './colors'
+import { backgroundPaint, cardColorVars } from './colors'
 import { markdownToHtml } from './markdown'
 import { CANVAS_WIDTH, targetSizeForDraft } from './sizing'
 export { CANVAS_WIDTH } from './sizing'
@@ -159,7 +159,7 @@ export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, tot
       style={{
         width: CANVAS_WIDTH,
         height: canvasHeight(draft),
-        background: draft.background,
+        background: backgroundPaint(draft),
         backgroundImage: draft.backgroundImage ? `url("${draft.backgroundImage}")` : undefined,
         backgroundSize: draft.backgroundFit === 'fill' ? '100% 100%' : draft.backgroundFit,
         backgroundPosition: 'center',

@@ -3,6 +3,13 @@ export type Texture = 'none' | 'paper' | 'dots' | 'lines' | 'grid' | 'notebook' 
 export type HeaderAlign = 'left' | 'center' | 'right'
 export type BackgroundFit = 'cover' | 'contain' | 'fill'
 export type ContentImageFit = 'fill' | 'fit' | 'tile' | 'cover' | 'contain'
+export type BackgroundMode = 'solid' | 'gradient'
+
+export interface BackgroundGradientStop {
+  id: string
+  color: string
+  position: number
+}
 
 export interface ContentImage {
   data: string
@@ -35,6 +42,9 @@ export interface Draft {
   textColor: string
   watermark: string
   background: string
+  backgroundMode: BackgroundMode
+  backgroundGradientAngle: number
+  backgroundGradientStops: BackgroundGradientStop[]
   backgroundImage: string
   backgroundFit: BackgroundFit
   texture: Texture

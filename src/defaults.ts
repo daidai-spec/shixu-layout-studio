@@ -43,6 +43,12 @@ export const defaultDraft: Draft = {
   textColor: '#302e2b',
   watermark: '',
   background: '#fffdf8',
+  backgroundMode: 'solid',
+  backgroundGradientAngle: 145,
+  backgroundGradientStops: [
+    { id: 'bg_start', color: '#fff7ed', position: 0 },
+    { id: 'bg_end', color: '#ffe4e6', position: 100 },
+  ],
   backgroundImage: '',
   backgroundFit: 'cover',
   texture: 'paper',
@@ -76,9 +82,9 @@ export const textColorOptions = [
 ]
 
 export const presets: Record<string, Partial<Draft>> = {
-  memo: { background: '#fffdf8', textColor: '#302e2b', texture: 'lines', fontFamily: 'system', fontSize: 16, lineHeight: 1.75 },
-  modern: { background: '#ffffff', textColor: '#302e2b', texture: 'none', fontFamily: 'system', fontSize: 16, lineHeight: 1.65 },
-  vintage: { background: '#fff7e8', textColor: '#3f3028', texture: 'paper', fontFamily: 'serif', fontSize: 16, lineHeight: 1.8 },
-  fresh: { background: '#f2f7f1', textColor: '#302e2b', texture: 'dots', fontFamily: 'system', fontSize: 15, lineHeight: 1.8 },
-  diary: { background: '#fff3f1', textColor: '#302e2b', texture: 'notebook', fontFamily: 'kai', fontSize: 16, lineHeight: 1.85 },
+  memo: { backgroundMode: 'solid', background: '#fffdf8', textColor: '#302e2b', texture: 'lines', fontFamily: 'system', fontSize: 16, lineHeight: 1.75 },
+  modern: { backgroundMode: 'solid', background: '#ffffff', textColor: '#302e2b', texture: 'none', fontFamily: 'system', fontSize: 16, lineHeight: 1.65 },
+  vintage: { backgroundMode: 'solid', background: '#fff7e8', textColor: '#3f3028', texture: 'paper', fontFamily: 'serif', fontSize: 16, lineHeight: 1.8 },
+  fresh: { backgroundMode: 'solid', background: '#f2f7f1', textColor: '#302e2b', texture: 'dots', fontFamily: 'system', fontSize: 15, lineHeight: 1.8 },
+  diary: { backgroundMode: 'solid', background: '#fff3f1', textColor: '#302e2b', texture: 'notebook', fontFamily: 'kai', fontSize: 16, lineHeight: 1.85 },
 }

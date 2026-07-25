@@ -9,18 +9,24 @@ import {
 } from 'lucide-react'
 import { backgroundOptions, defaultDraft, presets, STORAGE_KEY, textColorOptions } from './defaults'
 import { CANVAS_WIDTH, Card, canvasHeight, fontStack, textureClass } from './Card'
-import { cardColorVars, hexToRgb, normalizeHexColor, rgbToHex } from './colors'
+import {
+  backgroundPaint, cardColorVars, gradientBackground, hexToRgb, normalizeGradientStops, normalizeHexColor, rgbToHex,
+} from './colors'
 import { markdownToHtml } from './markdown'
 import { paginate, setMeasureHtml } from './pagination'
 import {
   MAX_CUSTOM_HEIGHT, MAX_CUSTOM_WIDTH, MIN_CUSTOM_SIZE, targetSizeForDraft,
 } from './sizing'
-import type { Draft } from './types'
+import type { BackgroundGradientStop, Draft } from './types'
 
 type Tab = 'content' | 'style' | 'layout'
 type ColorMode = 'rgb' | 'hex'
 type DraftPatch = Partial<Draft>
 const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
+const WORKSPACE_SPLIT_KEY = 'shixu.workspacePreviewWidth'
+const WORKSPACE_RESIZER_WIDTH = 10
+const MIN_PREVIEW_PANEL_WIDTH = 430
+const MIN_EDITOR_PANEL_WIDTH = 430
 const LEGACY_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n<!-- page-break -->\n\n## 第二页，从容继续'
 const MIGRATED_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n## 第二页，从容继续'
 
@@ -145,9 +151,15 @@ function App() {
   const [fontName, setFontName] = useState('')
   const [colorMode, setColorMode] = useState<ColorMode>('rgb')
   const [hexInput, setHexInput] = useState('')
+  const [backgroundEditorOpen, setBackgroundEditorOpen] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const [editorDropActive, setEditorDropActive] = useState(false)
   const [editorDropMarkerTop, setEditorDropMarkerTop] = useState<number | null>(null)
+  const [previewPanelWidth, setPreviewPanelWidth] = useState<number | null>(() => {
+    const saved = Number(localStorage.getItem(WORKSPACE_SPLIT_KEY))
+    return Number.isFinite(saved) && saved > 0 ? saved : null
+  })
+  const workspaceRef = useRef<HTMLElement>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const contentImageInputRef = useRef<HTMLInputElement>(null)
   const contentImagePoint = useRef(0)
@@ -216,6 +228,13 @@ function App() {
   const headerFooterFontSize = draft.headerFooterFontSize ?? defaultDraft.headerFooterFontSize
   const currentTextColor = draft.textColor ?? defaultDraft.textColor
   const textRgb = useMemo(() => hexToRgb(currentTextColor), [currentTextColor])
+  const backgroundMode = draft.backgroundMode ?? defaultDraft.backgroundMode
+  const backgroundStops = useMemo(() => normalizeGradientStops(draft.backgroundGradientStops), [draft.backgroundGradientStops])
+  const backgroundAngle = draft.backgroundGradientAngle ?? defaultDraft.backgroundGradientAngle
+  const solidBackground = normalizeHexColor(
+    draft.background?.startsWith('#') ? draft.background : backgroundStops[0]?.color,
+    defaultDraft.background,
+  )
 
   useEffect(() => {
     setHexInput(normalizeHexColor(currentTextColor).slice(1).toUpperCase())
@@ -231,6 +250,135 @@ function App() {
     if (/^[0-9A-F]{3}$/.test(next) || /^[0-9A-F]{6}$/.test(next)) {
       patch({ textColor: normalizeHexColor(`#${next}`) })
     }
+  }
+
+  const patchGradientBackground = (
+    stops: BackgroundGradientStop[] = backgroundStops,
+    angle = backgroundAngle,
+    extra: DraftPatch = {},
+  ) => {
+    const normalizedStops = normalizeGradientStops(stops)
+    patch({
+      backgroundMode: 'gradient',
+      backgroundGradientStops: normalizedStops,
+      backgroundGradientAngle: angle,
+      background: gradientBackground(angle, normalizedStops),
+      ...extra,
+    })
+  }
+
+  const setBackgroundMode = (mode: Draft['backgroundMode']) => {
+    if (mode === 'solid') {
+      patch({ backgroundMode: 'solid', background: solidBackground })
+      return
+    }
+    patchGradientBackground(backgroundStops, backgroundAngle)
+  }
+
+  const updateSolidBackground = (value: string) => {
+    const color = normalizeHexColor(value, solidBackground)
+    patch({ backgroundMode: 'solid', background: color })
+  }
+
+  const updateBackgroundStop = (id: string, update: Partial<BackgroundGradientStop>) => {
+    const nextStops = backgroundStops.map(stop => (stop.id === id ? { ...stop, ...update } : stop))
+    patchGradientBackground(nextStops)
+  }
+
+  const addBackgroundStop = () => {
+    const sortedStops = [...backgroundStops].sort((a, b) => a.position - b.position)
+    let insertIndex = 1
+    let widestGap = -1
+    for (let index = 0; index < sortedStops.length - 1; index++) {
+      const gap = sortedStops[index + 1].position - sortedStops[index].position
+      if (gap > widestGap) {
+        widestGap = gap
+        insertIndex = index + 1
+      }
+    }
+    const before = sortedStops[insertIndex - 1] || sortedStops[0]
+    const after = sortedStops[insertIndex] || sortedStops[sortedStops.length - 1]
+    const position = before && after ? Math.round((before.position + after.position) / 2) : 50
+    const color = before?.color || solidBackground
+    const nextStops = [
+      ...sortedStops.slice(0, insertIndex),
+      { id: `bg_${Date.now()}`, color, position },
+      ...sortedStops.slice(insertIndex),
+    ]
+    patchGradientBackground(nextStops)
+  }
+
+  const removeBackgroundStop = (id: string) => {
+    if (backgroundStops.length <= 2) return
+    patchGradientBackground(backgroundStops.filter(stop => stop.id !== id))
+  }
+
+  const chooseBackgroundOption = (value: string) => {
+    setBackgroundEditorOpen(false)
+    if (value.includes('#fff7ed') && value.includes('#ffe4e6')) {
+      patchGradientBackground([
+        { id: 'bg_start', color: '#fff7ed', position: 0 },
+        { id: 'bg_end', color: '#ffe4e6', position: 100 },
+      ], 145)
+      return
+    }
+    if (value.includes('#eff6ff') && value.includes('#f0fdf4')) {
+      patchGradientBackground([
+        { id: 'bg_start', color: '#eff6ff', position: 0 },
+        { id: 'bg_end', color: '#f0fdf4', position: 100 },
+      ], 145)
+      return
+    }
+    patch({ backgroundMode: 'solid', background: normalizeHexColor(value, defaultDraft.background) })
+  }
+
+  const workspaceStyle = useMemo(
+    () => (previewPanelWidth === null
+      ? undefined
+      : ({ '--preview-width': `${previewPanelWidth}px` } as React.CSSProperties)),
+    [previewPanelWidth],
+  )
+
+  const startWorkspaceResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const workspace = workspaceRef.current
+    if (!workspace || window.matchMedia('(max-width: 1080px)').matches) return
+
+    event.preventDefault()
+    let latestWidth = previewPanelWidth ?? Math.round(workspace.getBoundingClientRect().width * 0.52)
+
+    const updateWidth = (clientX: number) => {
+      const rect = workspace.getBoundingClientRect()
+      const maxWidth = rect.width - MIN_EDITOR_PANEL_WIDTH - WORKSPACE_RESIZER_WIDTH
+      latestWidth = Math.round(Math.min(maxWidth, Math.max(MIN_PREVIEW_PANEL_WIDTH, clientX - rect.left)))
+      setPreviewPanelWidth(latestWidth)
+    }
+
+    const stopResize = () => {
+      document.body.classList.remove('is-resizing-workspace')
+      localStorage.setItem(WORKSPACE_SPLIT_KEY, String(latestWidth))
+      window.removeEventListener('pointermove', moveResize)
+      window.removeEventListener('pointerup', stopResize)
+      window.removeEventListener('pointercancel', stopResize)
+    }
+
+    const moveResize = (moveEvent: PointerEvent) => updateWidth(moveEvent.clientX)
+
+    document.body.classList.add('is-resizing-workspace')
+    updateWidth(event.clientX)
+    window.addEventListener('pointermove', moveResize)
+    window.addEventListener('pointerup', stopResize)
+    window.addEventListener('pointercancel', stopResize)
+  }
+
+  const nudgeWorkspaceResize = (direction: -1 | 1) => {
+    const workspace = workspaceRef.current
+    if (!workspace || window.matchMedia('(max-width: 1080px)').matches) return
+    const rect = workspace.getBoundingClientRect()
+    const maxWidth = rect.width - MIN_EDITOR_PANEL_WIDTH - WORKSPACE_RESIZER_WIDTH
+    const current = previewPanelWidth ?? Math.round(rect.width * 0.52)
+    const next = Math.round(Math.min(maxWidth, Math.max(MIN_PREVIEW_PANEL_WIDTH, current + direction * 24)))
+    setPreviewPanelWidth(next)
+    localStorage.setItem(WORKSPACE_SPLIT_KEY, String(next))
   }
 
   const usedContentImages = useMemo(
@@ -513,7 +661,7 @@ function App() {
         </div>
       </header>
 
-      <main className="workspace">
+      <main ref={workspaceRef} className="workspace" style={workspaceStyle}>
         <section className="preview-panel">
           <div className="section-heading">
             <div>
@@ -575,6 +723,22 @@ function App() {
           </div>
         </section>
 
+        <button
+          type="button"
+          className="workspace-resizer"
+          aria-label="拖动调整预览和配置区域宽度"
+          title="拖动调整预览和配置区域宽度"
+          onPointerDown={startWorkspaceResize}
+          onDoubleClick={() => {
+            setPreviewPanelWidth(null)
+            localStorage.removeItem(WORKSPACE_SPLIT_KEY)
+          }}
+          onKeyDown={event => {
+            if (event.key === 'ArrowLeft') nudgeWorkspaceResize(-1)
+            if (event.key === 'ArrowRight') nudgeWorkspaceResize(1)
+          }}
+        />
+
         <section className="editor-panel">
           <nav className="tabs">
             <button className={tab === 'content' ? 'active' : ''} onClick={() => setTab('content')}><Pilcrow size={16} /> 内容</button>
@@ -586,11 +750,11 @@ function App() {
             {tab === 'content' && (
               <>
                 <div className="panel-title"><div><span className="eyebrow">CONTENT</span><h2>写下你的内容</h2></div><span>{draft.content.length} 字符</span></div>
+                <label><span>标题</span><input value={draft.title} onChange={e => patch({ title: e.target.value })} /></label>
                 <div className="field-grid two">
-                  <label><span>标题</span><input value={draft.title} onChange={e => patch({ title: e.target.value })} /></label>
                   <label><span>作者</span><input value={draft.author} onChange={e => patch({ author: e.target.value })} /></label>
+                  <label><span>内容分类</span><input value={draft.category} onChange={e => patch({ category: e.target.value })} placeholder="例如：生活方式" /></label>
                 </div>
-                <label><span>内容分类</span><input value={draft.category} onChange={e => patch({ category: e.target.value })} placeholder="例如：生活方式" /></label>
                 <div
                   className="cover-field"
                   tabIndex={0}
@@ -755,16 +919,130 @@ function App() {
                 </fieldset>
                 <fieldset>
                   <legend>背景颜色</legend>
-                  <div className="swatches">
-                    {backgroundOptions.map(option => (
-                      <button
-                        key={option.value}
-                        className={draft.background === option.value ? 'active' : ''}
-                        style={{ background: option.value }}
-                        onClick={() => patch({ background: option.value })}
-                        title={option.label}
-                      />
-                    ))}
+                  <div className="background-color-panel">
+                    <div className="swatches">
+                      {backgroundOptions.map(option => (
+                        <button
+                          key={option.value}
+                          className={draft.background === option.value ? 'active' : ''}
+                          style={{ background: option.value }}
+                          onClick={() => chooseBackgroundOption(option.value)}
+                          title={option.label}
+                        />
+                      ))}
+                    </div>
+                    {/*
+                    自定义背景入口暂时下线。
+                    后续上线时恢复这段 JSX，即可重新启用纯色/渐变编辑器。
+                    <button
+                      type="button"
+                      className="custom-background-entry"
+                      aria-expanded={backgroundEditorOpen}
+                      onClick={() => setBackgroundEditorOpen(open => !open)}
+                    >
+                      <span className="custom-background-preview" style={{ background: backgroundPaint(draft) }} />
+                      <span>
+                        <strong>自定义背景</strong>
+                        <small>{backgroundMode === 'gradient' ? `${backgroundStops.length} 个渐变断点` : solidBackground}</small>
+                      </span>
+                      <b>{backgroundEditorOpen ? '收起' : '编辑'}</b>
+                    </button>
+                    {backgroundEditorOpen && (
+                      <div className="custom-color-card background-custom-card">
+                        <div className="color-card-head">
+                          <strong>自定义背景</strong>
+                          <div className="color-mode-tabs background-mode-tabs">
+                            <button type="button" className={backgroundMode === 'solid' ? 'active' : ''} onClick={() => setBackgroundMode('solid')}>纯色</button>
+                            <button type="button" className={backgroundMode === 'gradient' ? 'active' : ''} onClick={() => setBackgroundMode('gradient')}>渐变</button>
+                          </div>
+                        </div>
+
+                        {backgroundMode === 'solid' ? (
+                          <div className="background-solid-editor">
+                            <input
+                              type="color"
+                              value={solidBackground}
+                              onChange={event => updateSolidBackground(event.target.value)}
+                              aria-label="选择背景颜色"
+                            />
+                            <input
+                              key={solidBackground}
+                              className="background-hex-input"
+                              defaultValue={solidBackground.slice(1).toUpperCase()}
+                              onBlur={event => updateSolidBackground(`#${event.currentTarget.value}`)}
+                              onKeyDown={event => {
+                                if (event.key === 'Enter') event.currentTarget.blur()
+                              }}
+                              aria-label="背景 HEX 色值"
+                            />
+                          </div>
+                        ) : (
+                          <div className="background-gradient-editor">
+                            <div className="gradient-strip" style={{ background: gradientBackground(backgroundAngle, backgroundStops) }}>
+                              {backgroundStops.map(stop => (
+                                <span
+                                  key={stop.id}
+                                  className="gradient-stop-marker"
+                                  style={{ left: `${stop.position}%`, background: stop.color }}
+                                />
+                              ))}
+                            </div>
+                            <label className="gradient-angle-field">
+                              <span className="range-title">角度 <output>{backgroundAngle}°</output></span>
+                              <input
+                                type="range"
+                                min="0"
+                                max="360"
+                                value={backgroundAngle}
+                                onChange={event => patchGradientBackground(backgroundStops, Number(event.target.value))}
+                              />
+                            </label>
+                            <div className="gradient-stop-head">
+                              <span>断点</span>
+                              <button type="button" onClick={addBackgroundStop}>+ 添加</button>
+                            </div>
+                            <div className="gradient-stop-list">
+                              {backgroundStops.map(stop => (
+                                <div className="gradient-stop-row" key={stop.id}>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    value={stop.position}
+                                    onChange={event => updateBackgroundStop(stop.id, { position: Number(event.target.value) })}
+                                    aria-label="渐变断点位置"
+                                  />
+                                  <input
+                                    type="color"
+                                    value={stop.color}
+                                    onChange={event => updateBackgroundStop(stop.id, { color: event.target.value })}
+                                    aria-label="渐变断点颜色"
+                                  />
+                                  <input
+                                    key={`${stop.id}-${stop.color}`}
+                                    defaultValue={stop.color.slice(1).toUpperCase()}
+                                    onBlur={event => updateBackgroundStop(stop.id, { color: normalizeHexColor(`#${event.currentTarget.value}`, stop.color) })}
+                                    onKeyDown={event => {
+                                      if (event.key === 'Enter') event.currentTarget.blur()
+                                    }}
+                                    aria-label="渐变断点 HEX 色值"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={backgroundStops.length <= 2}
+                                    onClick={() => removeBackgroundStop(stop.id)}
+                                    aria-label="删除渐变断点"
+                                  >
+                                    −
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    */}
                   </div>
                 </fieldset>
                 <fieldset>
@@ -954,7 +1232,7 @@ function MeasureCard({ draft, first = false, articleRef }: { draft: Draft; first
       style={{
         width: CANVAS_WIDTH,
         height: canvasHeight(draft),
-        background: draft.background,
+        background: backgroundPaint(draft),
         backgroundImage: draft.backgroundImage ? `url("${draft.backgroundImage}")` : undefined,
         backgroundSize: draft.backgroundFit === 'fill' ? '100% 100%' : draft.backgroundFit,
         backgroundPosition: 'center',
