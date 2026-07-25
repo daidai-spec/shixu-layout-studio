@@ -2,6 +2,8 @@ import { markdownToHtml, splitIntoBlocks } from './markdown'
 import type { ContentImage } from './types'
 
 type Fits = (markdown: string, firstPage: boolean) => boolean
+const imageMarkerPattern = /^\{\{image:[a-zA-Z0-9_-]+\}\}$/
+const headingPattern = /^#{1,3}\s/
 
 function preferredCut(text: string, index: number) {
   const start = Math.max(1, index - 30)
@@ -32,6 +34,23 @@ function splitOversized(block: string, firstPage: boolean, fits: Fits) {
   return parts.filter(Boolean)
 }
 
+function groupHeadingBlocks(blocks: string[]) {
+  const groups: string[] = []
+
+  for (let index = 0; index < blocks.length; index++) {
+    const block = blocks[index]
+    const next = blocks[index + 1]
+    if (headingPattern.test(block) && next && !headingPattern.test(next) && !imageMarkerPattern.test(next)) {
+      groups.push(`${block}\n\n${next}`)
+      index += 1
+      continue
+    }
+    groups.push(block)
+  }
+
+  return groups
+}
+
 export function paginate(source: string, fits: Fits) {
   const forcedSections = source.split(/\n?\s*<!--\s*page-break\s*-->\s*\n?/i)
   const pages: string[] = []
@@ -39,7 +58,7 @@ export function paginate(source: string, fits: Fits) {
   forcedSections.forEach((section, sectionIndex) => {
     if (sectionIndex > 0 && pages.at(-1) === '') pages.pop()
     let current = ''
-    const blocks = splitIntoBlocks(section)
+    const blocks = groupHeadingBlocks(splitIntoBlocks(section))
 
     for (const block of blocks) {
       const firstPage = pages.length === 0
@@ -52,7 +71,7 @@ export function paginate(source: string, fits: Fits) {
         pages.push(current)
         current = ''
       }
-      if (/^\{\{image:[a-zA-Z0-9_-]+\}\}$/.test(block)) {
+      if (imageMarkerPattern.test(block)) {
         if (pages.length === 0 && !fits(block, true)) pages.push('')
         current = block
         continue

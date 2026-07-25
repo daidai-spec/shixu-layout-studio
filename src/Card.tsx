@@ -1,11 +1,15 @@
 import { forwardRef, useEffect, useRef } from 'react'
 import type { Draft } from './types'
+import { cardColorVars } from './colors'
 import { markdownToHtml } from './markdown'
-
-export const CANVAS_WIDTH = 540
+import { CANVAS_WIDTH, targetSizeForDraft } from './sizing'
+export { CANVAS_WIDTH } from './sizing'
 
 export function canvasHeight(draft: Draft) {
-  if (draft.ratio === 'custom') return Math.round(CANVAS_WIDTH * draft.customHeight / draft.customWidth)
+  if (draft.ratio === 'custom') {
+    const { width, height } = targetSizeForDraft(draft)
+    return Math.round(CANVAS_WIDTH * height / width)
+  }
   const [w, h] = draft.ratio.split(':').map(Number)
   return Math.round(CANVAS_WIDTH * h / w)
 }
@@ -34,6 +38,7 @@ interface Props {
 export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, total, exportMode, onImageResize, onImageDelete }, ref) => {
   const first = index === 0
   const localRef = useRef<HTMLDivElement | null>(null)
+  const headerFooterFontSize = draft.headerFooterFontSize ?? 10
 
   useEffect(() => {
     const root = localRef.current
@@ -160,10 +165,11 @@ export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, tot
         backgroundPosition: 'center',
         backgroundRepeat: 'no-repeat',
         fontFamily: fontStack(draft.fontFamily),
+        ...cardColorVars(draft.textColor),
       }}
     >
       {draft.headerEnabled && (
-        <div className="card-header" style={{ textAlign: draft.headerAlign }}>
+        <div className="card-header" style={{ fontSize: headerFooterFontSize, textAlign: draft.headerAlign }}>
           {draft.headerText}
         </div>
       )}
@@ -186,7 +192,7 @@ export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, tot
       </div>
       {draft.watermark && <div className="watermark">{draft.watermark}</div>}
       {(draft.showFooter || draft.showPageNumber) && (
-        <div className="card-footer">
+        <div className="card-footer" style={{ fontSize: headerFooterFontSize }}>
           <span>{draft.showFooter ? draft.footerText : ''}</span>
           <span>{draft.showPageNumber ? `${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}` : ''}</span>
         </div>

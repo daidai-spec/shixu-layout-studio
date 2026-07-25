@@ -22,8 +22,6 @@ export const defaultDraft: Draft = {
 
 点击编辑器上方的「分页」可以在光标处插入手动分页标记。
 
-<!-- page-break -->
-
 ## 第二页，从容继续
 
 每一页都会继承背景、字体、水印、页眉和页码设置。上传的封面只显示在第一页，后续页面会把空间完整留给正文。
@@ -37,16 +35,18 @@ export const defaultDraft: Draft = {
   showCategory: true,
   showFooter: true,
   footerText: 'SHI XU · 拾序',
+  headerFooterFontSize: 10,
   metaFontSize: 12,
   fontSize: 16,
   lineHeight: 1.75,
-  fontFamily: 'system',
+  fontFamily: 'kai',
+  textColor: '#302e2b',
   watermark: '',
   background: '#fffdf8',
   backgroundImage: '',
   backgroundFit: 'cover',
   texture: 'paper',
-  ratio: '3:4',
+  ratio: '3:5',
   customWidth: 1080,
   customHeight: 1440,
   headerEnabled: false,
@@ -66,10 +66,19 @@ export const backgroundOptions = [
   { label: '清晨渐变', value: 'linear-gradient(145deg,#eff6ff,#f0fdf4)' },
 ]
 
+export const textColorOptions = [
+  { label: '墨黑', value: '#302e2b' },
+  { label: '纯白', value: '#ffffff' },
+  { label: '米白', value: '#fff7e8' },
+  { label: '暖灰', value: '#6f6961' },
+  { label: '深棕', value: '#3f3028' },
+  { label: '雾蓝', value: '#eaf2ff' },
+]
+
 export const presets: Record<string, Partial<Draft>> = {
-  memo: { background: '#fffdf8', texture: 'lines', fontFamily: 'system', fontSize: 16, lineHeight: 1.75 },
-  modern: { background: '#ffffff', texture: 'none', fontFamily: 'system', fontSize: 16, lineHeight: 1.65 },
-  vintage: { background: '#fff7e8', texture: 'paper', fontFamily: 'serif', fontSize: 16, lineHeight: 1.8 },
-  fresh: { background: '#f2f7f1', texture: 'dots', fontFamily: 'system', fontSize: 15, lineHeight: 1.8 },
-  diary: { background: '#fff3f1', texture: 'notebook', fontFamily: 'kai', fontSize: 16, lineHeight: 1.85 },
+  memo: { background: '#fffdf8', textColor: '#302e2b', texture: 'lines', fontFamily: 'system', fontSize: 16, lineHeight: 1.75 },
+  modern: { background: '#ffffff', textColor: '#302e2b', texture: 'none', fontFamily: 'system', fontSize: 16, lineHeight: 1.65 },
+  vintage: { background: '#fff7e8', textColor: '#3f3028', texture: 'paper', fontFamily: 'serif', fontSize: 16, lineHeight: 1.8 },
+  fresh: { background: '#f2f7f1', textColor: '#302e2b', texture: 'dots', fontFamily: 'system', fontSize: 15, lineHeight: 1.8 },
+  diary: { background: '#fff3f1', textColor: '#302e2b', texture: 'notebook', fontFamily: 'kai', fontSize: 16, lineHeight: 1.85 },
 }

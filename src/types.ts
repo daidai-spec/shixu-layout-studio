@@ -27,10 +27,12 @@ export interface Draft {
   showCategory: boolean
   showFooter: boolean
   footerText: string
+  headerFooterFontSize: number
   metaFontSize: number
   fontSize: number
   lineHeight: number
   fontFamily: string
+  textColor: string
   watermark: string
   background: string
   backgroundImage: string

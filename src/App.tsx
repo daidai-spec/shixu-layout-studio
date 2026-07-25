@@ -7,20 +7,35 @@ import {
   LayoutTemplate, Minus, Palette, Pilcrow, Redo2, Save, Settings2, Sparkles,
   Strikethrough, Type, Underline, Upload, X,
 } from 'lucide-react'
-import { backgroundOptions, defaultDraft, presets, STORAGE_KEY } from './defaults'
+import { backgroundOptions, defaultDraft, presets, STORAGE_KEY, textColorOptions } from './defaults'
 import { CANVAS_WIDTH, Card, canvasHeight, fontStack, textureClass } from './Card'
+import { cardColorVars, hexToRgb, normalizeHexColor, rgbToHex } from './colors'
 import { markdownToHtml } from './markdown'
 import { paginate, setMeasureHtml } from './pagination'
+import {
+  MAX_CUSTOM_HEIGHT, MAX_CUSTOM_WIDTH, MIN_CUSTOM_SIZE, targetSizeForDraft,
+} from './sizing'
 import type { Draft } from './types'
 
 type Tab = 'content' | 'style' | 'layout'
+type ColorMode = 'rgb' | 'hex'
 type DraftPatch = Partial<Draft>
 const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
+const LEGACY_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n<!-- page-break -->\n\n## 第二页，从容继续'
+const MIGRATED_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n## 第二页，从容继续'
+
+function normalizeDraft(value: Partial<Draft>): Draft {
+  const draft = { ...defaultDraft, ...value }
+  if (draft.content.includes(LEGACY_SAMPLE_BREAK)) {
+    draft.content = draft.content.replace(LEGACY_SAMPLE_BREAK, MIGRATED_SAMPLE_BREAK)
+  }
+  return draft
+}
 
 function readDraft(): Draft {
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
-    if (saved) return { ...defaultDraft, ...JSON.parse(saved) }
+    if (saved) return normalizeDraft(JSON.parse(saved))
 
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index)
@@ -30,7 +45,7 @@ function readDraft(): Draft {
       const parsed = JSON.parse(value)
       if (parsed && typeof parsed === 'object' && 'content' in parsed && 'contentImages' in parsed) {
         localStorage.setItem(STORAGE_KEY, value)
-        return { ...defaultDraft, ...parsed }
+        return normalizeDraft(parsed)
       }
     }
 
@@ -45,6 +60,12 @@ function downloadDataUrl(dataUrl: string, filename: string) {
   link.download = filename
   link.href = dataUrl
   link.click()
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  downloadDataUrl(url, filename)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 async function dataUrlToBlob(dataUrl: string) {
@@ -72,12 +93,13 @@ async function optimizeImage(file: File, maxSide: number, quality: number) {
   }
 }
 
-function textareaPointFromDrop(textarea: HTMLTextAreaElement, clientX: number, clientY: number) {
+function textareaDropPlacement(textarea: HTMLTextAreaElement, clientX: number, clientY: number) {
   const style = window.getComputedStyle(textarea)
   const rect = textarea.getBoundingClientRect()
   const paddingLeft = parseFloat(style.paddingLeft) || 0
   const paddingRight = parseFloat(style.paddingRight) || 0
   const paddingTop = parseFloat(style.paddingTop) || 0
+  const paddingBottom = parseFloat(style.paddingBottom) || 0
   const fontSize = parseFloat(style.fontSize) || 13
   const lineHeight = Number.isNaN(parseFloat(style.lineHeight)) ? fontSize * 1.7 : parseFloat(style.lineHeight)
   const canvas = document.createElement('canvas')
@@ -87,6 +109,10 @@ function textareaPointFromDrop(textarea: HTMLTextAreaElement, clientX: number, c
   const columns = Math.max(1, Math.floor((textarea.clientWidth - paddingLeft - paddingRight) / charWidth))
   const visualRow = Math.max(0, Math.floor((clientY - rect.top - paddingTop + textarea.scrollTop) / lineHeight))
   const visualColumn = Math.max(0, Math.floor((clientX - rect.left - paddingLeft + textarea.scrollLeft) / charWidth))
+  const markerTop = textarea.offsetTop + Math.max(
+    paddingTop,
+    Math.min(textarea.clientHeight - paddingBottom, paddingTop + visualRow * lineHeight - textarea.scrollTop),
+  )
   const lines = textarea.value.split('\n')
   let sourceOffset = 0
   let rowsPassed = 0
@@ -95,12 +121,18 @@ function textareaPointFromDrop(textarea: HTMLTextAreaElement, clientX: number, c
     const wrappedRows = Math.max(1, Math.ceil(Math.max(1, line.length) / columns))
     if (visualRow < rowsPassed + wrappedRows) {
       const rowInLine = visualRow - rowsPassed
-      return sourceOffset + Math.min(line.length, rowInLine * columns + visualColumn)
+      return {
+        point: sourceOffset + Math.min(line.length, rowInLine * columns + visualColumn),
+        markerTop,
+      }
     }
     rowsPassed += wrappedRows
     sourceOffset += line.length + 1
   }
-  return textarea.value.length
+  return {
+    point: textarea.value.length,
+    markerTop,
+  }
 }
 
 function App() {
@@ -111,8 +143,11 @@ function App() {
   const [saved, setSaved] = useState(true)
   const [busy, setBusy] = useState('')
   const [fontName, setFontName] = useState('')
+  const [colorMode, setColorMode] = useState<ColorMode>('rgb')
+  const [hexInput, setHexInput] = useState('')
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const [editorDropActive, setEditorDropActive] = useState(false)
+  const [editorDropMarkerTop, setEditorDropMarkerTop] = useState<number | null>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const contentImageInputRef = useRef<HTMLInputElement>(null)
   const contentImagePoint = useRef(0)
@@ -176,11 +211,27 @@ function App() {
     return Math.min(maxScale, availableWidth / CANVAS_WIDTH, availableHeight / height)
   }, [draft, viewportWidth])
 
-  const targetSize = useMemo(() => {
-    if (draft.ratio === 'custom') return { width: draft.customWidth, height: draft.customHeight }
-    const [w, h] = draft.ratio.split(':').map(Number)
-    return { width: 1080, height: Math.round(1080 * h / w) }
-  }, [draft.ratio, draft.customWidth, draft.customHeight])
+  const targetSize = useMemo(() => targetSizeForDraft(draft), [draft])
+  const metaFontSize = draft.metaFontSize ?? defaultDraft.metaFontSize
+  const headerFooterFontSize = draft.headerFooterFontSize ?? defaultDraft.headerFooterFontSize
+  const currentTextColor = draft.textColor ?? defaultDraft.textColor
+  const textRgb = useMemo(() => hexToRgb(currentTextColor), [currentTextColor])
+
+  useEffect(() => {
+    setHexInput(normalizeHexColor(currentTextColor).slice(1).toUpperCase())
+  }, [currentTextColor])
+
+  const updateTextRgb = (channel: 'r' | 'g' | 'b', value: number) => {
+    patch({ textColor: rgbToHex({ ...textRgb, [channel]: value }) })
+  }
+
+  const updateTextHex = (value: string) => {
+    const next = value.replace(/[^0-9a-f]/gi, '').slice(0, 6).toUpperCase()
+    setHexInput(next)
+    if (/^[0-9A-F]{3}$/.test(next) || /^[0-9A-F]{6}$/.test(next)) {
+      patch({ textColor: normalizeHexColor(`#${next}`) })
+    }
+  }
 
   const usedContentImages = useMemo(
     () => Object.entries(draft.contentImages).filter(([id]) => draft.content.includes(`{{image:${id}}}`)),
@@ -348,7 +399,8 @@ function App() {
     if (!id && !file) return
     event.preventDefault()
     setEditorDropActive(false)
-    const point = textareaPointFromDrop(event.currentTarget, event.clientX, event.clientY)
+    setEditorDropMarkerTop(null)
+    const { point } = textareaDropPlacement(event.currentTarget, event.clientX, event.clientY)
     if (id) moveContentImageMarker(id, point)
     else if (file) void insertContentImageFile(file, point)
   }
@@ -372,23 +424,8 @@ function App() {
   const removeContentImage = (id: string) => {
     const nextImages = { ...draft.contentImages }
     delete nextImages[id]
-    const marker = `{{image:${id}}}`
-    const removedAt = draft.content.indexOf(marker)
-    let content = draft.content.replace(new RegExp(`\\n*\\{\\{image:${id}\\}\\}\\n*`, 'g'), '\n\n')
-
-    if (removedAt >= 0) {
-      const pageBreakPattern = /<!--\s*page-break\s*-->/gi
-      const candidates = [...content.matchAll(pageBreakPattern)]
-      const nearby = candidates
-        .map(match => ({ index: match.index ?? 0, text: match[0] }))
-        .filter(match => Math.abs(match.index - removedAt) <= 320)
-        .sort((a, b) => Math.abs(a.index - removedAt) - Math.abs(b.index - removedAt))[0]
-      if (nearby) {
-        content = content.slice(0, nearby.index) + content.slice(nearby.index + nearby.text.length)
-      }
-    }
-
-    content = content
+    const content = draft.content
+      .replace(new RegExp(`\\n*\\{\\{image:${id}\\}\\}\\n*`, 'g'), '\n\n')
       .replace(/(?:\n[ \t]*){3,}/g, '\n\n')
       .trim()
 
@@ -435,9 +472,7 @@ function App() {
         zip.file(`拾序-${String(index + 1).padStart(2, '0')}.png`, await dataUrlToBlob(url))
       }
       const blob = await zip.generateAsync({ type: 'blob' })
-      const url = URL.createObjectURL(blob)
-      downloadDataUrl(url, `拾序-${draft.title || '小红书长图'}.zip`)
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      downloadBlob(blob, `拾序-${draft.title || '小红书长图'}.zip`)
     } catch (error) {
       alert(error instanceof Error ? error.message : '批量导出失败')
     } finally {
@@ -481,7 +516,11 @@ function App() {
       <main className="workspace">
         <section className="preview-panel">
           <div className="section-heading">
-            <div><span className="eyebrow">LIVE PREVIEW</span><h2>实时预览</h2></div>
+            <div>
+              <span className="eyebrow">LIVE PREVIEW</span>
+              <h2>实时预览</h2>
+              <p>默认使用 3:5 长图比例，可根据小红书封面、正文流或横图场景灵活调整。</p>
+            </div>
             <span className="resolution">{targetSize.width} × {targetSize.height} px</span>
           </div>
 
@@ -662,20 +701,36 @@ function App() {
                       if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
                         event.preventDefault()
                         setEditorDropActive(true)
+                        const { markerTop } = textareaDropPlacement(event.currentTarget, event.clientX, event.clientY)
+                        setEditorDropMarkerTop(markerTop)
                       }
                     }}
                     onDragOver={event => {
                       if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
                         event.preventDefault()
                         event.dataTransfer.dropEffect = event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE) ? 'move' : 'copy'
+                        const { markerTop } = textareaDropPlacement(event.currentTarget, event.clientX, event.clientY)
+                        setEditorDropMarkerTop(markerTop)
                       }
                     }}
                     onDragLeave={event => {
-                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setEditorDropActive(false)
+                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                        setEditorDropActive(false)
+                        setEditorDropMarkerTop(null)
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setEditorDropActive(false)
+                      setEditorDropMarkerTop(null)
                     }}
                     spellCheck={false}
                     placeholder="支持 Markdown；可粘贴图片、拖入本地图片，或把上方缩略图拖到任意位置…"
                   />
+                  {editorDropActive && editorDropMarkerTop !== null && (
+                    <div className="editor-drop-marker" style={{ top: editorDropMarkerTop }}>
+                      <span>将插入到这里</span>
+                    </div>
+                  )}
                 </div>
                 <p className="hint"><Sparkles size={14} /> 内容会按成品 DOM 的真实高度自动分页；手动分页优先级更高。</p>
               </>
@@ -710,6 +765,53 @@ function App() {
                         title={option.label}
                       />
                     ))}
+                  </div>
+                </fieldset>
+                <fieldset>
+                  <legend>文字颜色</legend>
+                  <div className="text-color-panel">
+                    <div className="swatches text-swatches">
+                      {textColorOptions.map(option => (
+                        <button
+                          key={option.value}
+                          className={currentTextColor === option.value ? 'active' : ''}
+                          style={{ background: option.value }}
+                          onClick={() => patch({ textColor: option.value })}
+                          title={option.label}
+                        />
+                      ))}
+                    </div>
+                    <div className="custom-color-card">
+                      <div className="color-card-head">
+                        <strong>自定义</strong>
+                        <div className="color-mode-tabs">
+                          <button type="button" className={colorMode === 'rgb' ? 'active' : ''} onClick={() => setColorMode('rgb')}>RGB</button>
+                          <button type="button" className={colorMode === 'hex' ? 'active' : ''} onClick={() => setColorMode('hex')}>HEX</button>
+                        </div>
+                      </div>
+                      <div className="figma-color-row">
+                        <span className="figma-color-swatch" style={{ background: currentTextColor }} />
+                        <input className="figma-hex-input" value={hexInput} onChange={e => updateTextHex(e.target.value)} aria-label="HEX 色值" />
+                        <div className="figma-opacity-field">
+                          <input value="100" readOnly aria-label="文字不透明度" />
+                          <span>%</span>
+                        </div>
+                      </div>
+                      {colorMode === 'rgb' && (
+                        <div className="color-channel-grid">
+                          {([
+                            ['r', 'R', textRgb.r],
+                            ['g', 'G', textRgb.g],
+                            ['b', 'B', textRgb.b],
+                          ] as const).map(([channel, label, value]) => (
+                            <label className="color-channel" key={channel}>
+                              <span>{label}</span>
+                              <input type="number" min="0" max="255" value={value} onChange={e => updateTextRgb(channel, Number(e.target.value))} />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </fieldset>
                 <div className="field-grid two">
@@ -758,51 +860,64 @@ function App() {
             {tab === 'layout' && (
               <>
                 <div className="panel-title"><div><span className="eyebrow">LAYOUT</span><h2>控制页面模块</h2></div></div>
-                <fieldset>
-                  <legend>首屏模块</legend>
-                  <div className="toggle-list">
-                    {[
-                      ['showCover', '显示封面'], ['showTitle', '显示标题'], ['showAuthor', '显示作者'],
-                      ['showCategory', '显示分类'], ['showFooter', '显示页脚'], ['showPageNumber', '显示页码'],
-                      ['headerEnabled', '显示固定页眉'],
-                    ].map(([key, label]) => (
-                      <label key={key}><span>{label}</span><input type="checkbox" checked={Boolean(draft[key as keyof Draft])} onChange={e => patch({ [key]: e.target.checked })} /></label>
-                    ))}
-                  </div>
-                  <div className="module-detail-fields">
-                    {draft.showFooter && <label><span>页脚内容</span><input value={draft.footerText} onChange={e => patch({ footerText: e.target.value })} placeholder="输入页脚文字" /></label>}
-                    {(draft.showAuthor || draft.showCategory) && (
-                      <label><span>作者与分类字号 <b>{draft.metaFontSize}px</b></span><input type="range" min="9" max="22" value={draft.metaFontSize} onChange={e => patch({ metaFontSize: Number(e.target.value) })} /></label>
-                    )}
-                  </div>
-                </fieldset>
-                <fieldset>
-                  <legend>图片比例</legend>
-                  <div className="ratio-grid">
-                    {(['2:3', '3:4', '3:5', '1:1', '4:3', '16:9', '9:16', 'custom'] as const).map(ratio => (
-                      <button key={ratio} className={draft.ratio === ratio ? 'active' : ''} onClick={() => patch({ ratio })}>
-                        <span className={`ratio-icon r-${ratio.replace(':', '-')}`} />{ratio === 'custom' ? '自定义' : ratio}
-                      </button>
-                    ))}
-                  </div>
-                  {draft.ratio === 'custom' && <div className="custom-size">
-                    <label><span>宽度</span><input type="number" min="300" max="3000" value={draft.customWidth} onChange={e => patch({ customWidth: Number(e.target.value) })} /></label>
-                    <X size={14} />
-                    <label><span>高度</span><input type="number" min="300" max="4000" value={draft.customHeight} onChange={e => patch({ customHeight: Number(e.target.value) })} /></label>
-                  </div>}
-                </fieldset>
-                <fieldset>
-                  <legend>页眉设置</legend>
-                  {draft.headerEnabled && <>
-                    <label><span>页眉文字</span><input value={draft.headerText} onChange={e => patch({ headerText: e.target.value })} /></label>
-                    <div className="align-buttons">
+                <div className="layout-controls">
+                  <fieldset>
+                    <legend>首屏模块</legend>
+                    <div className="toggle-list">
                       {[
-                        ['left', AlignLeft], ['center', AlignCenter], ['right', AlignRight],
-                      ].map(([align, Icon]) => <button key={String(align)} className={draft.headerAlign === align ? 'active' : ''} onClick={() => patch({ headerAlign: align as Draft['headerAlign'] })}><Icon size={17} /></button>)}
+                        ['showCover', '显示封面'], ['showTitle', '显示标题'], ['showAuthor', '显示作者'],
+                        ['showCategory', '显示分类'], ['showFooter', '显示页脚'], ['showPageNumber', '显示页码'],
+                        ['headerEnabled', '显示固定页眉'],
+                      ].map(([key, label]) => (
+                        <label key={key}><span>{label}</span><input type="checkbox" checked={Boolean(draft[key as keyof Draft])} onChange={e => patch({ [key]: e.target.checked })} /></label>
+                      ))}
                     </div>
-                  </>}
-                  {!draft.headerEnabled && <p className="fieldset-empty">请先在“首屏模块”中开启固定页眉。</p>}
-                </fieldset>
+                    <div className="control-group module-align-control">
+                      <div className="control-label">对齐方式</div>
+                      <div className="align-buttons">
+                        {[
+                          ['left', AlignLeft], ['center', AlignCenter], ['right', AlignRight],
+                        ].map(([align, Icon]) => <button key={String(align)} className={draft.headerAlign === align ? 'active' : ''} onClick={() => patch({ headerAlign: align as Draft['headerAlign'] })}><Icon size={17} /></button>)}
+                      </div>
+                    </div>
+                    {(draft.showAuthor || draft.showCategory) && (
+                      <div className="module-detail-fields">
+                        <label className="range-field">
+                          <span className="range-title">作者与分类字号 <output>{metaFontSize}px</output></span>
+                          <input type="range" min="9" max="22" value={metaFontSize} onChange={e => patch({ metaFontSize: Number(e.target.value) })} />
+                        </label>
+                      </div>
+                    )}
+                  </fieldset>
+                  <fieldset>
+                    <legend>图片比例</legend>
+                    <div className="ratio-grid">
+                      {(['2:3', '3:4', '3:5', '1:1', '4:3', '16:9', '9:16', 'custom'] as const).map(ratio => (
+                        <button key={ratio} className={draft.ratio === ratio ? 'active' : ''} onClick={() => patch({ ratio })}>
+                          <span className={`ratio-icon r-${ratio.replace(':', '-')}`} />{ratio === 'custom' ? '自定义' : ratio}
+                        </button>
+                      ))}
+                    </div>
+                    {draft.ratio === 'custom' && <div className="custom-size">
+                      <label><span>宽度</span><input type="number" min={MIN_CUSTOM_SIZE} max={MAX_CUSTOM_WIDTH} value={draft.customWidth} onChange={e => patch({ customWidth: Number(e.target.value) })} /></label>
+                      <X size={14} />
+                      <label><span>高度</span><input type="number" min={MIN_CUSTOM_SIZE} max={MAX_CUSTOM_HEIGHT} value={draft.customHeight} onChange={e => patch({ customHeight: Number(e.target.value) })} /></label>
+                    </div>}
+                  </fieldset>
+                  <fieldset>
+                    <legend>页眉页脚设置</legend>
+                    <div className="header-footer-panel">
+                      <div className="field-grid two">
+                        <label><span>页眉内容</span><input value={draft.headerText} onChange={e => patch({ headerText: e.target.value })} placeholder="输入页眉文字" /></label>
+                        <label><span>页脚内容</span><input value={draft.footerText} onChange={e => patch({ footerText: e.target.value })} placeholder="输入页脚文字" /></label>
+                      </div>
+                      <label className="range-field">
+                        <span className="range-title">页眉页脚字号 <output>{headerFooterFontSize}px</output></span>
+                        <input type="range" min="8" max="18" value={headerFooterFontSize} onChange={e => patch({ headerFooterFontSize: Number(e.target.value) })} />
+                      </label>
+                    </div>
+                  </fieldset>
+                </div>
               </>
             )}
           </div>
@@ -831,6 +946,8 @@ function App() {
 }
 
 function MeasureCard({ draft, first = false, articleRef }: { draft: Draft; first?: boolean; articleRef: React.RefObject<HTMLElement> }) {
+  const headerFooterFontSize = draft.headerFooterFontSize ?? defaultDraft.headerFooterFontSize
+
   return (
     <div
       className={`shixu-card measure-card ${textureClass(draft.texture)}`}
@@ -843,9 +960,14 @@ function MeasureCard({ draft, first = false, articleRef }: { draft: Draft; first
         backgroundPosition: 'center',
         backgroundRepeat: 'no-repeat',
         fontFamily: fontStack(draft.fontFamily),
+        ...cardColorVars(draft.textColor),
       }}
     >
-      {draft.headerEnabled && <div className="card-header">{draft.headerText}</div>}
+      {draft.headerEnabled && (
+        <div className="card-header" style={{ fontSize: headerFooterFontSize, textAlign: draft.headerAlign }}>
+          {draft.headerText}
+        </div>
+      )}
       <div className="card-main">
         {first && draft.showCover && draft.cover && <div className="cover-wrap"><img src={draft.cover} alt="" /></div>}
         {first && (draft.showCategory || draft.showTitle || draft.showAuthor) && (
@@ -857,7 +979,12 @@ function MeasureCard({ draft, first = false, articleRef }: { draft: Draft; first
         )}
         <article ref={articleRef} className="markdown-body measure-article" style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }} />
       </div>
-      {(draft.showFooter || draft.showPageNumber) && <div className="card-footer"><span>{draft.showFooter ? draft.footerText : ''}</span><span>{draft.showPageNumber ? '01 / 01' : ''}</span></div>}
+      {(draft.showFooter || draft.showPageNumber) && (
+        <div className="card-footer" style={{ fontSize: headerFooterFontSize }}>
+          <span>{draft.showFooter ? draft.footerText : ''}</span>
+          <span>{draft.showPageNumber ? '01 / 01' : ''}</span>
+        </div>
+      )}
     </div>
   )
 }
