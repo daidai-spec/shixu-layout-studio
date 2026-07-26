@@ -44,7 +44,7 @@ function clampNumber(value: number | undefined, min: number, max: number, fallba
 
 const COVER_FONT_WEIGHTS = {
   title: { current: 900, light: 500 },
-  subtitle: { current: 500, light: 400 },
+  subtitle: { current: 500, light: 300 },
   summary: { current: 800, light: 500 },
   footer: { current: 800, light: 500 },
 } as const
@@ -280,7 +280,7 @@ export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, tot
         width: CANVAS_WIDTH,
         height: canvasHeight(draft),
         ...cardBackgroundStyle(draft),
-        fontFamily: coverPage ? fontStack('system') : fontStack(draft.fontFamily),
+        fontFamily: fontStack(draft.fontFamily),
         ...cardColorVars(draft.textColor),
       }}
     >
