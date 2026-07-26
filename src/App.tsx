@@ -33,6 +33,9 @@ type CoverWeightKey = 'coverTitleFontWeight' | 'coverSubtitleFontWeight' | 'cove
 const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
 const WORKSPACE_SPLIT_KEY = 'shixu.workspacePreviewWidth'
 const WORKSPACE_RESIZER_WIDTH = 10
+const COVER_TITLE_MAX_LENGTH = 24
+const COVER_SUBTITLE_MAX_LENGTH = 36
+const COVER_SUMMARY_MAX_LENGTH = 115
 const MIN_PREVIEW_PANEL_WIDTH = 430
 const MIN_EDITOR_PANEL_WIDTH = 430
 const LAYOUT_RATIO_OPTIONS = ['3:4', '1:1', '4:3', '16:9', 'custom'] as const
@@ -1312,6 +1315,7 @@ function App() {
           <div><strong>拾序</strong><span>小红书排版工作台</span></div>
         </div>
         <div className="top-actions">
+          <span className="contact-hint">反馈 Bug 或优化建议：微信 zheshidaigua007</span>
           <span className={`save-state ${saved ? 'is-saved' : ''}`}>
             {saved ? <><Save size={14} /> 草稿已保存</> : <><Redo2 size={14} /> 保存中</>}
           </span>
@@ -1530,17 +1534,34 @@ function App() {
             {tab === 'content' && (
               <>
                 <div className="panel-title"><div><span className="eyebrow">CONTENT</span><h2>写下你的内容</h2></div><span>{draft.content.length} 字符</span></div>
-                <label><span>标题</span><input value={draft.title} onChange={e => patch({ title: e.target.value })} /></label>
+                <label>
+                  <span>标题</span>
+                  <input
+                    value={draft.title}
+                    maxLength={COVER_TITLE_MAX_LENGTH}
+                    onChange={e => patch({ title: e.target.value })}
+                    placeholder={`最多 ${COVER_TITLE_MAX_LENGTH} 字`}
+                  />
+                </label>
                 {draft.coverPageEnabled && (
                   <>
-                    <label><span>首页副标题</span><input value={draft.subtitle} onChange={e => patch({ subtitle: e.target.value })} placeholder="例如：企业不为你的“美感”买单！" /></label>
+                    <label>
+                      <span>首页副标题</span>
+                      <input
+                        value={draft.subtitle}
+                        maxLength={COVER_SUBTITLE_MAX_LENGTH}
+                        onChange={e => patch({ subtitle: e.target.value })}
+                        placeholder={`支持一行，最多 ${COVER_SUBTITLE_MAX_LENGTH} 字`}
+                      />
+                    </label>
                     <label>
                       <span>首页总结</span>
                       <textarea
                         className="summary-input"
                         value={draft.summary}
+                        maxLength={COVER_SUMMARY_MAX_LENGTH}
                         onChange={e => patch({ summary: e.target.value })}
-                        placeholder="例如：90% 设计师正在无效内卷"
+                        placeholder={`支持换行，最多 5 行 / ${COVER_SUMMARY_MAX_LENGTH} 字`}
                       />
                     </label>
                   </>

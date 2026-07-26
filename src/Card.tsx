@@ -37,16 +37,36 @@ function stripMarkdown(value: string) {
     .trim()
 }
 
+function stripMarkdownPreservingLines(value: string) {
+  return value
+    .replace(/\{\{image:[a-zA-Z0-9_-]+\}\}/g, '')
+    .replace(/\{#[0-9a-fA-F]{3,8}\|([^}]+)\}/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~`>#|-]/g, '')
+    .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 5)
+    .join('\n')
+    .trim()
+}
+
+function clampSummaryText(value: string, maxLength: number) {
+  const chars = Array.from(value)
+  return chars.length > maxLength ? `${chars.slice(0, maxLength).join('')}...` : value
+}
+
 function clampNumber(value: number | undefined, min: number, max: number, fallback: number) {
   if (!Number.isFinite(value)) return fallback
   return Math.min(max, Math.max(min, Math.round(value as number)))
 }
 
 const COVER_FONT_WEIGHTS = {
-  title: { current: 900, light: 500 },
-  subtitle: { current: 500, light: 300 },
-  summary: { current: 800, light: 500 },
-  footer: { current: 800, light: 500 },
+  title: { current: 700, light: 500 },
+  subtitle: { current: 600, light: 300 },
+  summary: { current: 600, light: 400 },
+  footer: { current: 500, light: 400 },
 } as const
 
 function coverFontWeight(part: keyof typeof COVER_FONT_WEIGHTS, mode: CoverWeightMode | undefined) {
@@ -54,8 +74,10 @@ function coverFontWeight(part: keyof typeof COVER_FONT_WEIGHTS, mode: CoverWeigh
 }
 
 function coverSummary(draft: Draft, length: number | undefined) {
-  const manualSummary = stripMarkdown(draft.summary)
-  if (manualSummary) return manualSummary
+  const maxLength = clampNumber(length, 0, 180, 115)
+  if (maxLength <= 0) return ''
+  const manualSummary = stripMarkdownPreservingLines(draft.summary)
+  if (manualSummary) return clampSummaryText(manualSummary, maxLength)
   const block = manualSummary || splitIntoBlocks(draft.content).find(item => {
     if (/^#{1,3}\s/.test(item)) return false
     if (/^\{\{image:[a-zA-Z0-9_-]+\}\}$/.test(item)) return false
@@ -63,9 +85,7 @@ function coverSummary(draft: Draft, length: number | undefined) {
     return stripMarkdown(item).length > 0
   })
   const summary = stripMarkdown(block || draft.content)
-  const maxLength = clampNumber(length, 0, 180, 72)
-  if (maxLength <= 0) return ''
-  return summary.length > maxLength ? `${summary.slice(0, maxLength)}...` : summary
+  return clampSummaryText(summary, maxLength)
 }
 
 function coverImage(draft: Draft) {
