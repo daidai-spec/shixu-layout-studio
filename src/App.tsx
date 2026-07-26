@@ -27,11 +27,13 @@ const WORKSPACE_SPLIT_KEY = 'shixu.workspacePreviewWidth'
 const WORKSPACE_RESIZER_WIDTH = 10
 const MIN_PREVIEW_PANEL_WIDTH = 430
 const MIN_EDITOR_PANEL_WIDTH = 430
+const VALID_RATIOS = new Set(['2:3', '3:4', '3:5', '1:1', '4:3', '16:9', '9:16', 'custom'])
 const LEGACY_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n<!-- page-break -->\n\n## 第二页，从容继续'
 const MIGRATED_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n## 第二页，从容继续'
 
 function normalizeDraft(value: Partial<Draft>): Draft {
   const draft = { ...defaultDraft, ...value }
+  if (!VALID_RATIOS.has(draft.ratio)) draft.ratio = defaultDraft.ratio
   if (draft.content.includes(LEGACY_SAMPLE_BREAK)) {
     draft.content = draft.content.replace(LEGACY_SAMPLE_BREAK, MIGRATED_SAMPLE_BREAK)
   }

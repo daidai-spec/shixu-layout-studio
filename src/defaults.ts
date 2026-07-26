@@ -54,7 +54,7 @@ export const defaultDraft: Draft = {
   texture: 'paper',
   ratio: '3:5',
   customWidth: 1080,
-  customHeight: 1440,
+  customHeight: 1800,
   headerEnabled: false,
   headerText: '拾序 · 生活手记',
   headerAlign: 'left',
