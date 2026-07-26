@@ -5,7 +5,11 @@ import type { ContentImage } from './types'
 marked.setOptions({ gfm: true, breaks: true })
 
 export function markdownToHtml(source: string, images: Record<string, ContentImage> = {}) {
-  const withImages = source.replace(/\{\{image:([a-zA-Z0-9_-]+)\}\}/g, (_marker, id: string) => {
+  const withPageBreaks = source.replace(
+    /\n?\s*<!--\s*page-break\s*-->\s*\n?/gi,
+    '\n\n<hr class="page-break-marker" data-page-break="true">\n\n',
+  )
+  const withImages = withPageBreaks.replace(/\{\{image:([a-zA-Z0-9_-]+)\}\}/g, (_marker, id: string) => {
     const image = images[id]
     if (!image) return '<p class="missing-image">图片资源已失效</p>'
     const ratio = image.ratio === 'auto'
@@ -35,7 +39,7 @@ export function markdownToHtml(source: string, images: Record<string, ContentIma
       'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'ol', 'li', 'blockquote',
       'code', 'pre', 'hr', 'a', 'figure', 'img',
     ],
-    ALLOWED_ATTR: ['style', 'href', 'target', 'rel', 'class', 'src', 'alt', 'data-image-id'],
+    ALLOWED_ATTR: ['style', 'href', 'target', 'rel', 'class', 'src', 'alt', 'data-image-id', 'data-page-break'],
     ADD_DATA_URI_TAGS: ['img'],
   })
 }

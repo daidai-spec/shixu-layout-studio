@@ -209,15 +209,86 @@ body.is-resizing-workspace * { cursor: col-resize !important; }
 .cover-thumb button { position: absolute; top: 3px; right: 3px; border: 0; border-radius: 50%; padding: 3px; color: #fff; background: rgba(0,0,0,.55); display: grid; }
 
 .editor-box { position: relative; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; }
+.editor-mode-bar {
+  min-height: 44px; display: flex; align-items: center; justify-content: flex-end;
+  padding: 6px 7px; border-bottom: 1px solid #ece8e1; background: #faf9f6;
+}
+.editor-mode-tabs {
+  display: grid; grid-template-columns: repeat(2,1fr); gap: 3px; padding: 3px;
+  border: 1px solid var(--line); border-radius: 9px; background: #f2efea;
+}
+.editor-mode-tabs button {
+  min-width: 76px; height: 30px; border: 0; border-radius: 7px; background: transparent;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  color: #77716a; cursor: pointer; font-size: 12px; font-weight: 800;
+}
+.editor-mode-tabs button.active { color: var(--red); background: #fff; box-shadow: 0 2px 7px rgba(60,53,44,.08); }
+.doc-toolbar {
+  min-height: 45px; padding: 6px 12px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  border-bottom: 1px solid #ece8e1; background: #fffdf9;
+}
+.doc-toolbar button {
+  width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent;
+  display: grid; place-items: center; color: #6b665f; cursor: pointer;
+}
+.doc-toolbar button:hover { background: #eeeae4; color: var(--red); }
+.doc-toolbar i { width: 1px; height: 20px; margin: 0 6px; background: #ddd8d0; }
+.doc-toolbar .page-break-button {
+  width: auto; margin-left: auto; padding: 0 9px; display: inline-flex; gap: 5px;
+  color: #716b63; font-size: 11px; font-weight: 800;
+}
+.doc-toolbar .color-dot::after,
+.toolbar .color-dot::after { content: ""; width: 13px; height: 13px; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
 .toolbar { min-height: 44px; padding: 6px 7px; display: flex; gap: 3px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid #ece8e1; background: #faf9f6; }
 .toolbar button { width: 30px; height: 30px; border: 0; border-radius: 7px; background: transparent; display: grid; place-items: center; cursor: pointer; color: #68635d; }
 .toolbar button:hover { background: #eeeae4; color: var(--red); }
 .toolbar i { width: 1px; height: 18px; background: #ddd8d0; margin: 0 3px; }
-.toolbar .color-dot::after { content: ""; width: 13px; height: 13px; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
 .hidden-file-input { display: none; }
 .toolbar .page-break-button { width: auto; padding: 0 8px; display: flex; gap: 4px; font-size: 11px; margin-left: auto; }
 .editor-box textarea { border: 0; resize: vertical; width: 100%; height: clamp(380px, 44vh, 640px); min-height: 330px; padding: 16px; color: #34312e; line-height: 1.7; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; }
 .editor-box textarea:focus { outline: 0; }
+.content-reader {
+  position: relative; min-height: clamp(380px, 44vh, 640px); max-height: 640px; overflow: auto;
+  padding: 22px 22px 30px; background: #fffdf8;
+}
+.reader-markdown {
+  max-width: 620px; min-height: 320px; margin: 0 auto; overflow: visible; color: #34312e;
+  font-family: "Kaiti SC","STKaiti",serif; font-size: 15px; line-height: 1.85;
+  padding: 2px; border-radius: 8px;
+}
+.reader-markdown:focus { outline: 0; box-shadow: none; background: transparent; }
+.reader-markdown:empty::before {
+  content: attr(data-placeholder); color: #aaa39b; pointer-events: none;
+}
+.reader-markdown .content-image { pointer-events: none; user-select: none; }
+.reader-markdown .content-image img { -webkit-user-drag: none; }
+.reader-markdown .page-break-marker {
+  height: 1px; margin: 22px 0; border: 0; border-top: 1px dashed rgba(217,79,66,.42);
+}
+.reader-markdown .page-break-marker::after {
+  content: "分页"; display: inline-block; position: relative; left: 50%; top: -10px;
+  padding: 1px 8px; border-radius: 999px; color: var(--red); background: #fffdf8;
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  font-size: 10px; font-weight: 800; transform: translateX(-50%);
+}
+.slash-menu {
+  position: sticky; top: 0; z-index: 5; width: 210px; margin: 0 0 10px calc(50% - min(310px, 50%));
+  padding: 5px; border: 1px solid #e6e1da; border-radius: 10px; background: rgba(255,255,255,.96);
+  box-shadow: 0 10px 22px rgba(54,47,39,.12);
+}
+.slash-menu button {
+  width: 100%; min-height: 46px; border: 0; border-radius: 8px; padding: 7px 9px;
+  display: grid; grid-template-columns: 24px minmax(0,1fr); gap: 8px; align-items: center;
+  color: #4d4842; background: transparent; cursor: pointer; text-align: left;
+}
+.slash-menu button:hover { background: #fff1ee; color: var(--red); }
+.slash-menu span { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.slash-menu strong { font-size: 12px; }
+.slash-menu small { color: #948d84; font-size: 10px; }
+.reader-empty {
+  min-height: 300px; display: grid; place-items: center; align-content: center; gap: 10px;
+  color: #9a938b; font-size: 13px; text-align: center;
+}
 .summary-input {
   width: 100%; min-height: 70px; resize: vertical; border: 1px solid var(--line); border-radius: 9px;
   background: #fff; padding: 10px 11px; color: var(--ink); line-height: 1.55;

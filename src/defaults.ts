@@ -3,27 +3,19 @@ import defaultCover from './assets/default-cover-wallhaven.png'
 
 export const STORAGE_KEY = 'shixu-draft-v1'
 
-export const defaultDraft: Draft = {
-  title: '拾序使用手册',
-  subtitle: '把长文排成适合小红书发布的图片笔记',
-  summary: '从写作、分页、封面到预览导出，一次完成',
-  author: '拾序编辑部',
-  category: '排版工具',
-  content: `# 欢迎使用拾序
+export const coverPageManualContent = `# 欢迎使用拾序
 
 拾序是一款为小红书图文笔记准备的长文排版工具。你可以先专注写作，再把内容拆成多张适合发布的图片。
 
 ## 一、先写内容
 
-在右侧「内容」里输入标题、首页副标题、首页总结和正文。正文支持 Markdown 语法：
+在右侧「内容」里输入标题、首页副标题、首页总结和正文。正文支持在线文档式编辑：
 
-- 用 # 创建一级标题
-- 用 ## 创建二级标题
-- 用 **文字** 加粗重点
-- 用 *文字* 标记斜体
-- 用 __文字__ 添加下划线
-- 用 ~~文字~~ 添加删除线
-- 用 {#e85d4a|彩色文字} 突出一句话
+- 输入 # 后按空格，可以创建一级标题
+- 输入 ## 后按空格，可以创建二级标题
+- 输入 / 可以插入表格
+- 选中文字后可以加粗、斜体、下划线、删除线
+- 也可以给重点文字设置彩色
 
 | 功能 | 状态 |
 |---|---|
@@ -62,7 +54,59 @@ export const defaultDraft: Draft = {
 
 确认无误后，点击「下载当前页」或「下载全部」。下载全部会打包成 ZIP 文件，适合一次上传多张图片。
 
-愿你的表达，被更好地看见。`,
+愿你的表达，被更好地看见。`
+
+export const directManualContent = `## 一、先写内容
+
+直接排正文适合把文章从第一页开始排版，不额外生成独立首页。左侧预览就是最终导出的第一页效果。
+
+在正文编辑区可以像在线文档一样写作：
+
+- 输入 # 后按空格，生成一级标题
+- 输入 ## 后按空格，生成二级标题
+- 输入 ### 后按空格，生成三级标题
+- 输入 / 后选择表格，快速插入表格
+- 选中文字后，可以使用工具栏设置加粗、斜体、下划线、删除线和彩色文字
+
+## 二、调整正文首页
+
+在「版面」里打开或关闭封面、标题、作者、分类、页脚、页码和固定页眉。直接排正文模式下，这些模块会出现在正文第一页里。
+
+| 模块 | 建议 |
+|---|---|
+| 封面 | 用来承接第一屏视觉 |
+| 标题 | 保持清晰，避免过长 |
+| 作者 | 可使用账号名或栏目名 |
+| 分类 | 适合放主题标签 |
+| 页脚 | 统一品牌信息 |
+
+## 三、插入图片
+
+在「正文图片」上传图片后，图片会插入到正文中。图片可以在预览画布里拖动控制点调整尺寸，适合做图文混排。
+
+## 四、分页与预览
+
+内容会按照真实画布高度自动分页。如果想控制节奏，可以点击工具栏里的「分页」，或在源码模式里保留分页标记。
+
+发布前建议检查三种预览：
+
+- 导出画布：确认每张图片本身是否完整
+- 笔记预览：确认长图在详情页里的阅读效果
+- 封面预览：确认信息流卡片里标题和主体没有被裁掉
+
+## 五、导出发布
+
+确认无误后，点击「下载当前页」或「下载全部」。下载全部会打包成 ZIP 文件，方便一次上传到小红书。
+
+愿你的表达，被更好地看见。`
+
+export const defaultDraft: Draft = {
+  title: '拾序使用手册',
+  subtitle: '把长文排成适合小红书发布的图片笔记',
+  summary: '从写作、分页、封面到预览导出，一次完成',
+  author: '拾序编辑部',
+  category: '排版工具',
+  content: coverPageManualContent,
   contentImages: {},
   cover: defaultCover,
   coverPageEnabled: true,
@@ -108,6 +152,21 @@ export const defaultDraft: Draft = {
   headerText: '拾序 · 生活手记',
   headerAlign: 'left',
   showPageNumber: true,
+}
+
+export const directDefaultDraft: Draft = {
+  ...defaultDraft,
+  subtitle: '',
+  summary: '',
+  category: '使用手册',
+  content: directManualContent,
+  coverPageEnabled: false,
+  showCover: true,
+  showTitle: true,
+  showAuthor: true,
+  showCategory: true,
+  showFooter: true,
+  headerEnabled: false,
 }
 
 export const backgroundOptions = [

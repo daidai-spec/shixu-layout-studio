@@ -3,11 +3,14 @@ import { toPng } from 'html-to-image'
 import JSZip from 'jszip'
 import {
   AlignCenter, AlignLeft, AlignRight, Archive, Bold, ChevronLeft, ChevronRight,
-  Battery, Download, Eraser, FileDown, Heading1, Heading2, Heading3, ImagePlus, Italic,
+  Battery, BookOpen, Code2, Download, Eraser, FileDown, Heading1, Heading2, Heading3, ImagePlus, Italic,
   LayoutTemplate, Heart, MessageCircle, Minus, Palette, Pilcrow, Redo2, Save,
-  Send, Settings2, Signal, Sparkles, Star, Strikethrough, Underline, Upload, Wifi, X,
+  Send, Settings2, Signal, Sparkles, Star, Strikethrough, Table2, Underline, Upload, Wifi, X,
 } from 'lucide-react'
-import { backgroundOptions, defaultDraft, presets, STORAGE_KEY, textColorOptions } from './defaults'
+import {
+  backgroundOptions, coverPageManualContent, defaultDraft, directDefaultDraft, directManualContent,
+  presets, STORAGE_KEY, textColorOptions,
+} from './defaults'
 import { CANVAS_WIDTH, Card, canvasHeight, cardBackgroundStyle, fontStack, textureClass } from './Card'
 import {
   backgroundPaint, cardColorVars, gradientBackground, hexToRgb, normalizeGradientStops, normalizeHexColor, rgbToHex,
@@ -23,6 +26,7 @@ import xiaohongshuLogo from './assets/xiaohongshu-logo.svg'
 type Tab = 'content' | 'style' | 'layout'
 type ColorMode = 'rgb' | 'hex'
 type PreviewMode = 'canvas' | 'note' | 'cover'
+type ContentEditorMode = 'reader' | 'source'
 type DraftPatch = Partial<Draft>
 type CoverWeightKey = 'coverTitleFontWeight' | 'coverSubtitleFontWeight' | 'coverSummaryFontWeight' | 'coverFooterFontWeight'
 const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
@@ -50,11 +54,13 @@ const COVER_WEIGHT_OPTIONS: Array<{ value: CoverWeightMode; label: string }> = [
   { value: 'current', label: '当前' },
   { value: 'light', label: '细一点' },
 ]
+const DOC_COLOR_OPTIONS = ['#e85d4a', '#3b82f6', '#16a34a', '#9333ea']
 const PREVIEW_MODE_OPTIONS: Array<{ value: PreviewMode; label: string }> = [
   { value: 'canvas', label: '导出画布' },
   { value: 'note', label: '笔记预览' },
   { value: 'cover', label: '封面预览' },
 ]
+const EXAMPLE_CONTENTS = new Set([coverPageManualContent, directManualContent])
 
 function previewText(value: string, maxLength = 58) {
   const text = value
@@ -187,6 +193,153 @@ function textareaDropPlacement(textarea: HTMLTextAreaElement, clientX: number, c
   }
 }
 
+function textFromNode(node: Node) {
+  return (node.textContent || '').replace(/\u00a0/g, ' ')
+}
+
+function markdownColorFromCss(value: string) {
+  if (value.startsWith('#')) return normalizeHexColor(value)
+  const match = value.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i)
+  if (!match) return ''
+  return rgbToHex({
+    r: Math.max(0, Math.min(255, Number(match[1]))),
+    g: Math.max(0, Math.min(255, Number(match[2]))),
+    b: Math.max(0, Math.min(255, Number(match[3]))),
+  })
+}
+
+function escapeTableCell(value: string) {
+  return value.replace(/\|/g, '\\|').trim()
+}
+
+function inlineNodeToMarkdown(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return textFromNode(node)
+  if (!(node instanceof HTMLElement)) return ''
+
+  const tag = node.tagName.toLowerCase()
+  if (tag === 'br') return '\n'
+  if (tag === 'figure' && node.classList.contains('content-image')) {
+    const id = node.dataset.imageId
+    return id ? `\n\n{{image:${id}}}\n\n` : ''
+  }
+  if (tag === 'img') return ''
+
+  const value = Array.from(node.childNodes).map(inlineNodeToMarkdown).join('')
+  if (!value) return ''
+
+  if (tag === 'strong' || tag === 'b') return `**${value}**`
+  if (tag === 'em' || tag === 'i') return `*${value}*`
+  if (tag === 'u') return `__${value}__`
+  if (tag === 's' || tag === 'del' || tag === 'strike') return `~~${value}~~`
+  if (tag === 'code') return `\`${textFromNode(node)}\``
+  if (tag === 'span') {
+    const hex = markdownColorFromCss(node.style.color)
+    return hex ? `{${hex}|${value}}` : value
+  }
+  if (tag === 'font') {
+    const hex = markdownColorFromCss(node.getAttribute('color') || '')
+    return hex ? `{${hex}|${value}}` : value
+  }
+  return value
+}
+
+function tableNodeToMarkdown(table: HTMLElement) {
+  const rows = Array.from(table.querySelectorAll('tr'))
+    .map(row => Array.from(row.querySelectorAll('th,td')).map(cell => escapeTableCell(inlineNodeToMarkdown(cell))))
+    .filter(row => row.length)
+  if (!rows.length) return ''
+  const columnCount = Math.max(...rows.map(row => row.length))
+  const normalizeRow = (row: string[]) => Array.from({ length: columnCount }, (_, index) => row[index] || '')
+  const header = normalizeRow(rows[0])
+  const body = rows.slice(1).map(normalizeRow)
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${header.map(() => '---').join(' | ')} |`,
+    ...body.map(row => `| ${row.join(' | ')} |`),
+  ].join('\n')
+}
+
+function blockNodeToMarkdown(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return textFromNode(node).trim()
+  if (!(node instanceof HTMLElement)) return ''
+
+  const tag = node.tagName.toLowerCase()
+  if (tag === 'figure' && node.classList.contains('content-image')) {
+    const id = node.dataset.imageId
+    return id ? `{{image:${id}}}` : ''
+  }
+  if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
+    const level = Number(tag.slice(1))
+    return `${'#'.repeat(level)} ${inlineNodeToMarkdown(node).trim()}`
+  }
+  if (tag === 'blockquote') {
+    return inlineNodeToMarkdown(node)
+      .trim()
+      .split('\n')
+      .map(line => `> ${line.trim()}`)
+      .join('\n')
+  }
+  if (tag === 'ul' || tag === 'ol') {
+    return Array.from(node.children)
+      .filter(child => child.tagName.toLowerCase() === 'li')
+      .map((child, index) => `${tag === 'ol' ? `${index + 1}.` : '-'} ${inlineNodeToMarkdown(child).trim()}`)
+      .join('\n')
+  }
+  if (tag === 'pre') return `\`\`\`\n${textFromNode(node).trim()}\n\`\`\``
+  if (tag === 'hr') return '<!-- page-break -->'
+  if (tag === 'table') return tableNodeToMarkdown(node)
+
+  const nestedBlocks = Array.from(node.childNodes)
+    .map(child => {
+      if (child instanceof HTMLElement && /^(h1|h2|h3|p|div|ul|ol|blockquote|pre|table|figure|hr)$/i.test(child.tagName)) {
+        return blockNodeToMarkdown(child)
+      }
+      return ''
+    })
+    .filter(Boolean)
+
+  if (nestedBlocks.length) return nestedBlocks.join('\n\n')
+  return inlineNodeToMarkdown(node).trim()
+}
+
+function editableHtmlToMarkdown(root: HTMLElement) {
+  return Array.from(root.childNodes)
+    .map(blockNodeToMarkdown)
+    .map(value => value.trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function placeCaretInside(element: HTMLElement, atStart = false) {
+  const range = document.createRange()
+  range.selectNodeContents(element)
+  range.collapse(atStart)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+}
+
+function currentEditableBlock(root: HTMLElement) {
+  const selection = window.getSelection()
+  const anchor = selection?.anchorNode
+  if (!anchor || !root.contains(anchor)) return null
+  let element = anchor.nodeType === Node.ELEMENT_NODE ? anchor as HTMLElement : anchor.parentElement
+  while (element && element !== root && element.parentElement !== root) element = element.parentElement
+  return element || root
+}
+
+function createEditorTable() {
+  const table = document.createElement('table')
+  table.innerHTML = [
+    '<thead><tr><th>标题</th><th>说明</th><th>状态</th></tr></thead>',
+    '<tbody><tr><td>内容</td><td>补充信息</td><td>完成</td></tr><tr><td>内容</td><td>补充信息</td><td>待定</td></tr></tbody>',
+  ].join('')
+  return table
+}
+
 function App() {
   const [draft, setDraft] = useState<Draft>(readDraft)
   const [pages, setPages] = useState<string[]>([draft.content])
@@ -197,6 +350,8 @@ function App() {
   const [fontName, setFontName] = useState('')
   const [colorMode, setColorMode] = useState<ColorMode>('rgb')
   const [previewMode, setPreviewMode] = useState<PreviewMode>('canvas')
+  const [contentEditorMode, setContentEditorMode] = useState<ContentEditorMode>('reader')
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false)
   const [hexInput, setHexInput] = useState('')
   const [backgroundEditorOpen, setBackgroundEditorOpen] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
@@ -208,6 +363,7 @@ function App() {
   })
   const workspaceRef = useRef<HTMLElement>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
+  const readerRef = useRef<HTMLElement>(null)
   const contentImageInputRef = useRef<HTMLInputElement>(null)
   const contentImagePoint = useRef(0)
   const firstMeasureRef = useRef<HTMLElement>(null)
@@ -219,6 +375,12 @@ function App() {
     setDraft(value => ({ ...value, ...next }))
     setSaved(false)
   }, [])
+
+  useEffect(() => {
+    const reader = readerRef.current
+    if (!reader || contentEditorMode !== 'reader' || document.activeElement === reader) return
+    reader.innerHTML = markdownToHtml(draft.content, draft.contentImages)
+  }, [contentEditorMode, draft.content, draft.contentImages])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -493,6 +655,18 @@ function App() {
     })
   }
 
+  const insertMarkdownTable = () => {
+    const table = '\n\n| 标题 | 说明 | 状态 |\n| --- | --- | --- |\n| 内容 | 补充信息 | 完成 |\n| 内容 | 补充信息 | 待定 |\n\n'
+    const textarea = editorRef.current
+    if (!textarea) return
+    const point = textarea.selectionStart
+    patch({ content: draft.content.slice(0, point) + table + draft.content.slice(point) })
+    requestAnimationFrame(() => {
+      textarea.focus()
+      textarea.setSelectionRange(point + table.length, point + table.length)
+    })
+  }
+
   const insertHeading = (level: number) => {
     const textarea = editorRef.current
     if (!textarea) return
@@ -618,6 +792,112 @@ function App() {
     void insertContentImageFile(file, event.currentTarget.selectionStart)
   }
 
+  const syncReaderContent = (element: HTMLElement) => {
+    const content = editableHtmlToMarkdown(element)
+    if (draft.content === content) return
+    patch({ content })
+  }
+
+  const runReaderCommand = (command: string, value?: string) => {
+    const reader = readerRef.current
+    if (!reader) return
+    reader.focus()
+    document.execCommand(command, false, value)
+    syncReaderContent(reader)
+  }
+
+  const formatReaderBlock = (tag: 'h1' | 'h2' | 'h3' | 'p') => {
+    runReaderCommand('formatBlock', tag)
+  }
+
+  const updateSlashMenu = (root: HTMLElement) => {
+    const block = currentEditableBlock(root)
+    const text = block?.textContent?.trim() || ''
+    setSlashMenuOpen(text.startsWith('/') && text.length <= 12)
+  }
+
+  const insertReaderTable = () => {
+    const reader = readerRef.current
+    if (!reader) return
+    reader.focus()
+    const block = currentEditableBlock(reader)
+    const table = createEditorTable()
+    const nextParagraph = document.createElement('p')
+    nextParagraph.innerHTML = '<br>'
+
+    if (block === reader && (reader.textContent || '').trim().startsWith('/')) {
+      reader.innerHTML = ''
+      reader.append(table, nextParagraph)
+    } else if (block && block !== reader && (block.textContent || '').trim().startsWith('/')) {
+      block.replaceWith(table, nextParagraph)
+    } else {
+      const selection = window.getSelection()
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+      if (range && reader.contains(range.commonAncestorContainer)) {
+        range.deleteContents()
+        range.insertNode(nextParagraph)
+        range.insertNode(table)
+      } else {
+        reader.append(table, nextParagraph)
+      }
+    }
+
+    setSlashMenuOpen(false)
+    placeCaretInside(table.querySelector('td') || nextParagraph, false)
+    syncReaderContent(reader)
+  }
+
+  const applyReaderHeadingShortcut = (root: HTMLElement) => {
+    const block = currentEditableBlock(root)
+    if (!block) return false
+    const text = (block.textContent || '').trim()
+    const match = text.match(/^(#{1,3})$/)
+    if (!match) return false
+    const heading = document.createElement(`h${match[1].length}`)
+    heading.innerHTML = '<br>'
+    if (block === root) {
+      root.innerHTML = ''
+      root.appendChild(heading)
+    } else {
+      block.replaceWith(heading)
+    }
+    placeCaretInside(heading)
+    syncReaderContent(root)
+    return true
+  }
+
+  const onReaderKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Escape') {
+      setSlashMenuOpen(false)
+      return
+    }
+    if (event.key === 'Enter' && slashMenuOpen) {
+      event.preventDefault()
+      insertReaderTable()
+      return
+    }
+    if (event.key === ' ') {
+      if (applyReaderHeadingShortcut(event.currentTarget)) event.preventDefault()
+    }
+  }
+
+  const onReaderPaste = (event: React.ClipboardEvent<HTMLElement>) => {
+    const file = Array.from(event.clipboardData.items)
+      .find(item => item.kind === 'file' && item.type.startsWith('image/'))
+      ?.getAsFile()
+    if (file) {
+      event.preventDefault()
+      void insertContentImageFile(file, draft.content.length)
+      return
+    }
+
+    const text = event.clipboardData.getData('text/plain')
+    if (!text) return
+    event.preventDefault()
+    document.execCommand('insertText', false, text)
+    syncReaderContent(event.currentTarget)
+  }
+
   const moveContentImageMarker = (id: string, requestedPoint: number) => {
     setDraft(value => {
       const marker = `{{image:${id}}}`
@@ -723,9 +1003,21 @@ function App() {
 
   const resetDraft = () => {
     if (window.confirm('恢复示例内容和默认设置？当前草稿将被覆盖。')) {
-      setDraft(defaultDraft)
+      setDraft(draft.coverPageEnabled ? defaultDraft : directDefaultDraft)
       setCurrentPage(0)
     }
+  }
+
+  const switchLayoutMode = (coverPageEnabled: boolean) => {
+    setDraft(value => {
+      const shouldUseModeExample = !value.content.trim() || EXAMPLE_CONTENTS.has(value.content)
+      const modeDraft = coverPageEnabled ? defaultDraft : directDefaultDraft
+      return shouldUseModeExample
+        ? { ...modeDraft, coverPageEnabled }
+        : { ...value, coverPageEnabled }
+    })
+    setSaved(false)
+    setCurrentPage(0)
   }
 
   const clearContent = () => {
@@ -1090,62 +1382,144 @@ function App() {
                   )}
                 </section>
 
-                <div className="editor-box">
-                  <div className="toolbar">
-                    <button onClick={() => insertHeading(1)} title="一级标题"><Heading1 size={17} /></button>
-                    <button onClick={() => insertHeading(2)} title="二级标题"><Heading2 size={17} /></button>
-                    <button onClick={() => insertHeading(3)} title="三级标题"><Heading3 size={17} /></button>
-                    <i />
-                    <button onClick={() => insert('**', '**')} title="加粗"><Bold size={16} /></button>
-                    <button onClick={() => insert('*', '*')} title="斜体"><Italic size={16} /></button>
-                    <button onClick={() => insert('__', '__')} title="下划线"><Underline size={16} /></button>
-                    <button onClick={() => insert('~~', '~~')} title="删除线"><Strikethrough size={16} /></button>
-                    <i />
-                    {['#e85d4a', '#3b82f6', '#16a34a', '#9333ea'].map(color => (
-                      <button key={color} className="color-dot" style={{ '--dot': color } as React.CSSProperties} onClick={() => insert(`{${color}|`, '}')} title={`插入${color}文字`} />
-                    ))}
-                    <button className="page-break-button" onClick={insertPageBreak}><Minus size={15} /> 分页</button>
-                  </div>
-                  <textarea
-                    ref={editorRef}
-                    className={editorDropActive ? 'is-drop-active' : ''}
-                    value={draft.content}
-                    onChange={e => patch({ content: e.target.value })}
-                    onPaste={onEditorPaste}
-                    onDrop={onEditorDrop}
-                    onDragEnter={event => {
-                      if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
-                        event.preventDefault()
-                        setEditorDropActive(true)
-                        const { markerTop } = textareaDropPlacement(event.currentTarget, event.clientX, event.clientY)
-                        setEditorDropMarkerTop(markerTop)
-                      }
-                    }}
-                    onDragOver={event => {
-                      if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
-                        event.preventDefault()
-                        event.dataTransfer.dropEffect = event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE) ? 'move' : 'copy'
-                        const { markerTop } = textareaDropPlacement(event.currentTarget, event.clientX, event.clientY)
-                        setEditorDropMarkerTop(markerTop)
-                      }
-                    }}
-                    onDragLeave={event => {
-                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                        setEditorDropActive(false)
-                        setEditorDropMarkerTop(null)
-                      }
-                    }}
-                    onDragEnd={() => {
-                      setEditorDropActive(false)
-                      setEditorDropMarkerTop(null)
-                    }}
-                    spellCheck={false}
-                    placeholder="支持 Markdown；可粘贴图片、拖入本地图片，或把上方缩略图拖到任意位置…"
-                  />
-                  {editorDropActive && editorDropMarkerTop !== null && (
-                    <div className="editor-drop-marker" style={{ top: editorDropMarkerTop }}>
-                      <span>将插入到这里</span>
+                <div className={`editor-box ${contentEditorMode === 'reader' ? 'is-reader-mode' : ''}`}>
+                  <div className="editor-mode-bar">
+                    <div className="editor-mode-tabs" role="group" aria-label="正文显示模式">
+                      <button
+                        type="button"
+                        className={contentEditorMode === 'reader' ? 'active' : ''}
+                        onClick={() => setContentEditorMode('reader')}
+                      >
+                        <BookOpen size={15} /> 阅读
+                      </button>
+                      <button
+                        type="button"
+                        className={contentEditorMode === 'source' ? 'active' : ''}
+                        onClick={() => setContentEditorMode('source')}
+                      >
+                        <Code2 size={15} /> 源码
+                      </button>
                     </div>
+                  </div>
+                  {contentEditorMode === 'reader' ? (
+                    <>
+                      <div className="doc-toolbar" aria-label="阅读编辑工具栏">
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => formatReaderBlock('h1')} title="一级标题"><Heading1 size={18} /></button>
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => formatReaderBlock('h2')} title="二级标题"><Heading2 size={18} /></button>
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => formatReaderBlock('h3')} title="三级标题"><Heading3 size={18} /></button>
+                        <i />
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => runReaderCommand('bold')} title="加粗"><Bold size={17} /></button>
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => runReaderCommand('italic')} title="斜体"><Italic size={17} /></button>
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => runReaderCommand('underline')} title="下划线"><Underline size={17} /></button>
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => runReaderCommand('strikeThrough')} title="删除线"><Strikethrough size={17} /></button>
+                        <i />
+                        {DOC_COLOR_OPTIONS.map(color => (
+                          <button
+                            type="button"
+                            key={color}
+                            className="color-dot"
+                            style={{ '--dot': color } as React.CSSProperties}
+                            onMouseDown={event => event.preventDefault()}
+                            onClick={() => runReaderCommand('foreColor', color)}
+                            title={`文字颜色 ${color}`}
+                          />
+                        ))}
+                        <i />
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={insertReaderTable} title="插入表格"><Table2 size={17} /></button>
+                        <button type="button" className="page-break-button" onMouseDown={event => event.preventDefault()} onClick={() => {
+                          runReaderCommand('insertHTML', '<hr class="page-break-marker" data-page-break="true"><p><br></p>')
+                        }} title="分页"><Minus size={15} /> 分页</button>
+                      </div>
+                      <div className="content-reader">
+                        {slashMenuOpen && (
+                          <div className="slash-menu">
+                            <button type="button" onMouseDown={event => event.preventDefault()} onClick={insertReaderTable}>
+                              <Table2 size={16} />
+                              <span><strong>表格</strong><small>插入 3 列表格</small></span>
+                            </button>
+                          </div>
+                        )}
+                        <article
+                          ref={readerRef}
+                          className="markdown-body reader-markdown"
+                          contentEditable
+                          suppressContentEditableWarning
+                          role="textbox"
+                          aria-multiline="true"
+                          data-placeholder="直接输入正文；# 空格转标题，/ 插入表格"
+                          onInput={event => {
+                            syncReaderContent(event.currentTarget)
+                            updateSlashMenu(event.currentTarget)
+                          }}
+                          onKeyDown={onReaderKeyDown}
+                          onBlur={event => {
+                            syncReaderContent(event.currentTarget)
+                            window.setTimeout(() => setSlashMenuOpen(false), 120)
+                          }}
+                          onPaste={onReaderPaste}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="toolbar">
+                        <button onClick={() => insertHeading(1)} title="一级标题"><Heading1 size={17} /></button>
+                        <button onClick={() => insertHeading(2)} title="二级标题"><Heading2 size={17} /></button>
+                        <button onClick={() => insertHeading(3)} title="三级标题"><Heading3 size={17} /></button>
+                        <i />
+                        <button onClick={() => insert('**', '**')} title="加粗"><Bold size={16} /></button>
+                        <button onClick={() => insert('*', '*')} title="斜体"><Italic size={16} /></button>
+                        <button onClick={() => insert('__', '__')} title="下划线"><Underline size={16} /></button>
+                        <button onClick={() => insert('~~', '~~')} title="删除线"><Strikethrough size={16} /></button>
+                        <i />
+                        {DOC_COLOR_OPTIONS.map(color => (
+                          <button key={color} className="color-dot" style={{ '--dot': color } as React.CSSProperties} onClick={() => insert(`{${color}|`, '}')} title={`插入${color}文字`} />
+                        ))}
+                        <button onClick={insertMarkdownTable} title="插入表格"><Table2 size={16} /></button>
+                        <button className="page-break-button" onClick={insertPageBreak}><Minus size={15} /> 分页</button>
+                      </div>
+                      <textarea
+                        ref={editorRef}
+                        className={editorDropActive ? 'is-drop-active' : ''}
+                        value={draft.content}
+                        onChange={e => patch({ content: e.target.value })}
+                        onPaste={onEditorPaste}
+                        onDrop={onEditorDrop}
+                        onDragEnter={event => {
+                          if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
+                            event.preventDefault()
+                            setEditorDropActive(true)
+                            const { markerTop } = textareaDropPlacement(event.currentTarget, event.clientX, event.clientY)
+                            setEditorDropMarkerTop(markerTop)
+                          }
+                        }}
+                        onDragOver={event => {
+                          if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
+                            event.preventDefault()
+                            event.dataTransfer.dropEffect = event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE) ? 'move' : 'copy'
+                            const { markerTop } = textareaDropPlacement(event.currentTarget, event.clientX, event.clientY)
+                            setEditorDropMarkerTop(markerTop)
+                          }
+                        }}
+                        onDragLeave={event => {
+                          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                            setEditorDropActive(false)
+                            setEditorDropMarkerTop(null)
+                          }
+                        }}
+                        onDragEnd={() => {
+                          setEditorDropActive(false)
+                          setEditorDropMarkerTop(null)
+                        }}
+                        spellCheck={false}
+                        placeholder="支持 Markdown；可粘贴图片、拖入本地图片，或把上方缩略图拖到任意位置…"
+                      />
+                      {editorDropActive && editorDropMarkerTop !== null && (
+                        <div className="editor-drop-marker" style={{ top: editorDropMarkerTop }}>
+                          <span>将插入到这里</span>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
                 <p className="hint"><Sparkles size={14} /> 内容会按成品 DOM 的真实高度自动分页；手动分页优先级更高。</p>
@@ -1397,14 +1771,14 @@ function App() {
                       <button
                         type="button"
                         className={!draft.coverPageEnabled ? 'active' : ''}
-                        onClick={() => patch({ coverPageEnabled: false })}
+                        onClick={() => switchLayoutMode(false)}
                       >
                         直接排正文
                       </button>
                       <button
                         type="button"
                         className={draft.coverPageEnabled ? 'active' : ''}
-                        onClick={() => patch({ coverPageEnabled: true })}
+                        onClick={() => switchLayoutMode(true)}
                       >
                         独立首页
                       </button>
