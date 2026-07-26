@@ -1,7 +1,8 @@
 import { forwardRef, useEffect, useRef } from 'react'
-import type { Draft } from './types'
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
+import type { CoverWeightMode, Draft } from './types'
 import { backgroundPaint, cardColorVars } from './colors'
-import { markdownToHtml } from './markdown'
+import { markdownToHtml, splitIntoBlocks } from './markdown'
 import { CANVAS_WIDTH, targetSizeForDraft } from './sizing'
 export { CANVAS_WIDTH } from './sizing'
 
@@ -25,18 +26,107 @@ export function textureClass(texture: Draft['texture']) {
   return `texture-${texture}`
 }
 
+function stripMarkdown(value: string) {
+  return value
+    .replace(/\{\{image:[a-zA-Z0-9_-]+\}\}/g, '')
+    .replace(/\{#[0-9a-fA-F]{3,8}\|([^}]+)\}/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~`>#|-]/g, '')
+    .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function clampNumber(value: number | undefined, min: number, max: number, fallback: number) {
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(min, Math.round(value as number)))
+}
+
+const COVER_FONT_WEIGHTS = {
+  title: { current: 900, light: 500 },
+  subtitle: { current: 500, light: 400 },
+  summary: { current: 800, light: 500 },
+  footer: { current: 800, light: 500 },
+} as const
+
+function coverFontWeight(part: keyof typeof COVER_FONT_WEIGHTS, mode: CoverWeightMode | undefined) {
+  return COVER_FONT_WEIGHTS[part][mode || 'current']
+}
+
+function coverSummary(draft: Draft, length: number | undefined) {
+  const manualSummary = stripMarkdown(draft.summary)
+  if (manualSummary) return manualSummary
+  const block = manualSummary || splitIntoBlocks(draft.content).find(item => {
+    if (/^#{1,3}\s/.test(item)) return false
+    if (/^\{\{image:[a-zA-Z0-9_-]+\}\}$/.test(item)) return false
+    if (/^\|.*\|$/.test(item)) return false
+    return stripMarkdown(item).length > 0
+  })
+  const summary = stripMarkdown(block || draft.content)
+  const maxLength = clampNumber(length, 0, 180, 72)
+  if (maxLength <= 0) return ''
+  return summary.length > maxLength ? `${summary.slice(0, maxLength)}...` : summary
+}
+
+function coverImage(draft: Draft) {
+  if (draft.cover) return draft.cover
+  const match = draft.content.match(/\{\{image:([a-zA-Z0-9_-]+)\}\}/)
+  return match ? draft.contentImages[match[1]]?.data || '' : ''
+}
+
+export function cardBackgroundStyle(draft: Draft, coverPage = false): CSSProperties {
+  if (coverPage) return { backgroundColor: '#ffffff' }
+
+  const paint = backgroundPaint(draft)
+  const isGradient = paint.startsWith('linear-gradient')
+  const imageLayers: string[] = []
+  const imageSizes: string[] = []
+
+  if (draft.backgroundImage) {
+    imageLayers.push(`url("${draft.backgroundImage}")`)
+    imageSizes.push(draft.backgroundFit === 'fill' ? '100% 100%' : draft.backgroundFit)
+  }
+
+  if (isGradient) {
+    imageLayers.push(paint)
+    imageSizes.push('cover')
+  }
+
+  return {
+    backgroundColor: isGradient ? '#ffffff' : paint,
+    backgroundImage: imageLayers.length ? imageLayers.join(', ') : undefined,
+    backgroundSize: imageLayers.length ? imageSizes.join(', ') : undefined,
+    backgroundPosition: imageLayers.length ? 'center' : undefined,
+    backgroundRepeat: imageLayers.length ? 'no-repeat' : undefined,
+  }
+}
+
 interface Props {
   draft: Draft
   page: string
   index: number
   total: number
   exportMode?: boolean
+  onCoverImageHeightChange?: (heightPercent: number) => void
   onImageResize?: (id: string, size: { widthPercent: number; heightPx: number }) => void
   onImageDelete?: (id: string) => void
 }
 
-export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, total, exportMode, onImageResize, onImageDelete }, ref) => {
+export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, total, exportMode, onCoverImageHeightChange, onImageResize, onImageDelete }, ref) => {
   const first = index === 0
+  const coverPage = first && draft.coverPageEnabled
+  const heroImage = coverImage(draft)
+  const summary = coverSummary(draft, draft.coverSummaryLength)
+  const coverImageHeight = clampNumber(draft.coverImageHeight, 18, 42, 30)
+  const coverImageRadius = draft.coverImageRounded ? 10 : 0
+  const coverTitleFontSize = clampNumber(draft.coverTitleFontSize, 26, 58, 40)
+  const coverSubtitleFontSize = clampNumber(draft.coverSubtitleFontSize, 18, 40, 28)
+  const coverSummaryFontSize = clampNumber(draft.coverSummaryFontSize, 18, 42, 29)
+  const coverFooterFontSize = clampNumber(draft.coverFooterFontSize, 12, 32, 22)
+  const coverTitleFontWeight = coverFontWeight('title', draft.coverTitleFontWeight)
+  const coverSubtitleFontWeight = coverFontWeight('subtitle', draft.coverSubtitleFontWeight)
+  const coverSummaryFontWeight = coverFontWeight('summary', draft.coverSummaryFontWeight)
+  const coverFooterFontWeight = coverFontWeight('footer', draft.coverFooterFontWeight)
   const localRef = useRef<HTMLDivElement | null>(null)
   const headerFooterFontSize = draft.headerFooterFontSize ?? 10
 
@@ -152,46 +242,104 @@ export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, tot
     else if (ref) ref.current = node
   }
 
+  const startCoverImageResize = (event: ReactPointerEvent<HTMLElement>) => {
+    const root = localRef.current
+    const hero = root?.querySelector<HTMLElement>('.cover-page-hero')
+    const card = root?.querySelector<HTMLElement>('.cover-page-card')
+    if (!root || !hero || !card || !onCoverImageHeightChange) return
+
+    event.preventDefault()
+    event.stopPropagation()
+    const startY = event.clientY
+    const startHeight = coverImageHeight
+    const cardHeight = Math.max(1, card.clientHeight)
+    let nextHeight = startHeight
+
+    const moveResize = (moveEvent: PointerEvent) => {
+      nextHeight = clampNumber(startHeight + (moveEvent.clientY - startY) / cardHeight * 100, 18, 42, startHeight)
+      hero.style.height = `${nextHeight}%`
+    }
+
+    const stopResize = () => {
+      onCoverImageHeightChange(nextHeight)
+      window.removeEventListener('pointermove', moveResize)
+      window.removeEventListener('pointerup', stopResize)
+      window.removeEventListener('pointercancel', stopResize)
+    }
+
+    window.addEventListener('pointermove', moveResize)
+    window.addEventListener('pointerup', stopResize)
+    window.addEventListener('pointercancel', stopResize)
+  }
+
   return (
     <div
       ref={setCardRef}
-      className={`shixu-card ${textureClass(draft.texture)} ${exportMode ? 'is-exporting' : ''}`}
+      className={`shixu-card ${textureClass(draft.texture)} ${coverPage ? 'is-poster-cover' : ''} ${exportMode ? 'is-exporting' : ''}`}
       style={{
         width: CANVAS_WIDTH,
         height: canvasHeight(draft),
-        background: backgroundPaint(draft),
-        backgroundImage: draft.backgroundImage ? `url("${draft.backgroundImage}")` : undefined,
-        backgroundSize: draft.backgroundFit === 'fill' ? '100% 100%' : draft.backgroundFit,
-        backgroundPosition: 'center',
-        backgroundRepeat: 'no-repeat',
-        fontFamily: fontStack(draft.fontFamily),
+        ...cardBackgroundStyle(draft),
+        fontFamily: coverPage ? fontStack('system') : fontStack(draft.fontFamily),
         ...cardColorVars(draft.textColor),
       }}
     >
-      {draft.headerEnabled && (
+      {draft.headerEnabled && !coverPage && (
         <div className="card-header" style={{ fontSize: headerFooterFontSize, textAlign: draft.headerAlign }}>
           {draft.headerText}
         </div>
       )}
-      <div className="card-main">
-        {first && draft.showCover && draft.cover && (
-          <div className="cover-wrap"><img src={draft.cover} alt="" /></div>
-        )}
-        {first && (draft.showCategory || draft.showTitle || draft.showAuthor) && (
-          <div className="meta-block">
-            {draft.showCategory && draft.category && <span className="category-pill" style={{ fontSize: draft.metaFontSize }}>{draft.category}</span>}
-            {draft.showTitle && draft.title && <h1 className="post-title">{draft.title}</h1>}
-            {draft.showAuthor && draft.author && <p className="author-line" style={{ fontSize: draft.metaFontSize }}>by {draft.author}</p>}
+      {coverPage ? (
+        <div className="cover-page-card">
+          {draft.showCover && heroImage && (
+            <div
+              className={`cover-page-hero ${onCoverImageHeightChange && !exportMode ? 'is-height-resizable' : ''}`}
+              style={{ height: `${coverImageHeight}%`, borderRadius: coverImageRadius }}
+              title={onCoverImageHeightChange && !exportMode ? '拖动封面图片调整高度' : undefined}
+              onPointerDown={onCoverImageHeightChange && !exportMode ? startCoverImageResize : undefined}
+            >
+              <img src={heroImage} alt="" />
+              {onCoverImageHeightChange && !exportMode && (
+                <button
+                  type="button"
+                  className="image-resize-handle handle-south"
+                  aria-label="拖动调整封面图片高度"
+                  title="拖动调整封面图片高度"
+                  onPointerDown={startCoverImageResize}
+                />
+              )}
+            </div>
+          )}
+          <div className="cover-page-head">
+            {draft.title && <h1 style={{ fontSize: coverTitleFontSize, fontWeight: coverTitleFontWeight }}>{draft.title}</h1>}
+            {draft.subtitle && <p style={{ fontSize: coverSubtitleFontSize, fontWeight: coverSubtitleFontWeight }}>{draft.subtitle}</p>}
           </div>
-        )}
-        <article
-          className="markdown-body"
-          style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }}
-          dangerouslySetInnerHTML={{ __html: markdownToHtml(page, draft.contentImages) }}
-        />
-      </div>
+          <div className="cover-page-bottom">
+            {summary && <p className="cover-page-summary" style={{ fontSize: coverSummaryFontSize, fontWeight: coverSummaryFontWeight }}>{summary}</p>}
+            {draft.footerText && <p className="cover-page-footer" style={{ fontSize: coverFooterFontSize, fontWeight: coverFooterFontWeight }}>{draft.footerText}</p>}
+          </div>
+        </div>
+      ) : (
+        <div className="card-main">
+          {first && draft.showCover && draft.cover && (
+            <div className="cover-wrap"><img src={draft.cover} alt="" /></div>
+          )}
+          {first && (draft.showCategory || draft.showTitle || draft.showAuthor) && (
+            <div className="meta-block">
+              {draft.showCategory && draft.category && <span className="category-pill" style={{ fontSize: draft.metaFontSize }}>{draft.category}</span>}
+              {draft.showTitle && draft.title && <h1 className="post-title">{draft.title}</h1>}
+              {draft.showAuthor && draft.author && <p className="author-line" style={{ fontSize: draft.metaFontSize }}>by {draft.author}</p>}
+            </div>
+          )}
+          <article
+            className="markdown-body"
+            style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }}
+            dangerouslySetInnerHTML={{ __html: markdownToHtml(page, draft.contentImages) }}
+          />
+        </div>
+      )}
       {draft.watermark && <div className="watermark">{draft.watermark}</div>}
-      {(draft.showFooter || draft.showPageNumber) && (
+      {(draft.showFooter || draft.showPageNumber) && !coverPage && (
         <div className="card-footer" style={{ fontSize: headerFooterFontSize }}>
           <span>{draft.showFooter ? draft.footerText : ''}</span>
           <span>{draft.showPageNumber ? `${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}` : ''}</span>

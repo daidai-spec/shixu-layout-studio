@@ -1,9 +1,10 @@
-export type AspectRatio = '2:3' | '3:4' | '3:5' | '1:1' | '4:3' | '16:9' | '9:16' | 'custom'
+export type AspectRatio = '3:4' | '1:1' | '4:3' | '16:9' | 'custom'
 export type Texture = 'none' | 'paper' | 'dots' | 'lines' | 'grid' | 'notebook' | 'sticky'
 export type HeaderAlign = 'left' | 'center' | 'right'
 export type BackgroundFit = 'cover' | 'contain' | 'fill'
 export type ContentImageFit = 'fill' | 'fit' | 'tile' | 'cover' | 'contain'
 export type BackgroundMode = 'solid' | 'gradient'
+export type CoverWeightMode = 'current' | 'light'
 
 export interface BackgroundGradientStop {
   id: string
@@ -23,11 +24,26 @@ export interface ContentImage {
 
 export interface Draft {
   title: string
+  subtitle: string
+  summary: string
   author: string
   category: string
   content: string
   contentImages: Record<string, ContentImage>
   cover: string
+  coverPageEnabled: boolean
+  coverImageHeight: number
+  coverImageRounded: boolean
+  coverSummaryLength: number
+  coverBodyRatio: number
+  coverTitleFontSize: number
+  coverSubtitleFontSize: number
+  coverSummaryFontSize: number
+  coverFooterFontSize: number
+  coverTitleFontWeight: CoverWeightMode
+  coverSubtitleFontWeight: CoverWeightMode
+  coverSummaryFontWeight: CoverWeightMode
+  coverFooterFontWeight: CoverWeightMode
   showCover: boolean
   showTitle: boolean
   showAuthor: boolean

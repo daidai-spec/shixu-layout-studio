@@ -2,7 +2,7 @@ import type { Draft } from './types'
 
 export const CANVAS_WIDTH = 540
 export const DEFAULT_CUSTOM_WIDTH = 1080
-export const DEFAULT_CUSTOM_HEIGHT = 1440
+export const DEFAULT_CUSTOM_HEIGHT = 1800
 export const MIN_CUSTOM_SIZE = 300
 export const MAX_CUSTOM_WIDTH = 3000
 export const MAX_CUSTOM_HEIGHT = 4000

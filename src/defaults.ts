@@ -1,44 +1,93 @@
 import type { Draft } from './types'
+import defaultCover from './assets/default-cover-wallhaven.png'
 
 export const STORAGE_KEY = 'shixu-draft-v1'
 
 export const defaultDraft: Draft = {
-  title: '把平凡日子，排成喜欢的样子',
+  title: '拾序使用手册',
+  subtitle: '把长文排成适合小红书发布的图片笔记',
+  summary: '从写作、分页、封面到预览导出，一次完成',
   author: '拾序编辑部',
-  category: '生活方式',
+  category: '排版工具',
   content: `# 欢迎使用拾序
 
-这是一款为小红书创作者准备的**长文排版工具**。你可以专注写作，把分页、版式与高清导出交给它。
+拾序是一款为小红书图文笔记准备的长文排版工具。你可以先专注写作，再把内容拆成多张适合发布的图片。
 
-## 已经为你准备好
+## 一、先写内容
 
-支持 *斜体*、__下划线__、~~删除线~~，也支持 {#e85d4a|自定义彩色文字}。
+在右侧「内容」里输入标题、首页副标题、首页总结和正文。正文支持 Markdown 语法：
+
+- 用 # 创建一级标题
+- 用 ## 创建二级标题
+- 用 **文字** 加粗重点
+- 用 *文字* 标记斜体
+- 用 __文字__ 添加下划线
+- 用 ~~文字~~ 添加删除线
+- 用 {#e85d4a|彩色文字} 突出一句话
 
 | 功能 | 状态 |
 |---|---|
-| 真实高度分页 | 已启用 |
-| 固定高清导出 | 已启用 |
-| 本地草稿 | 自动保存 |
+| 独立首页 | 默认启用 |
+| 正文自动分页 | 已启用 |
+| 高清图片导出 | 已启用 |
+| 本地草稿保存 | 自动保存 |
 
-点击编辑器上方的「分页」可以在光标处插入手动分页标记。
+## 二、设置首页
 
-## 第二页，从容继续
+默认使用「独立首页」模式：第一页是封面页，第二页开始展示正文。
 
-每一页都会继承背景、字体、水印、页眉和页码设置。上传的封面只显示在第一页，后续页面会把空间完整留给正文。
+你可以上传封面图，设置直角或圆角，并拖动封面图片底部的控制点调整高度。标题、副标题、总结和页脚都可以在「版面」里调整字号和字重。
+
+## 三、插入正文图片
+
+在「正文图片」里上传图片后，图片会自动插入到正文光标位置。你也可以拖动缩略图，把图片重新放到正文里的其他位置。
+
+## 四、调整版面
+
+在「样式」里调整背景、字体、字号、行高和文字颜色。在「版面」里切换排版模式、设置页面比例、页眉页脚和页码。
+
+建议默认使用 3:4。这个比例更适合小红书图文笔记，也能减少封面预览中出现左右占位的情况。
+
+## 五、检查小红书预览
+
+左侧「实时预览」提供三种视角：
+
+- 导出画布：检查最终图片本身
+- 笔记预览：模拟小红书详情页阅读效果
+- 封面预览：模拟信息流中的 3:4 封面卡片
+
+发布前建议先看「封面预览」，确认标题、主体和边缘文字没有被裁掉。
+
+## 六、导出发布
+
+确认无误后，点击「下载当前页」或「下载全部」。下载全部会打包成 ZIP 文件，适合一次上传多张图片。
 
 愿你的表达，被更好地看见。`,
   contentImages: {},
-  cover: '',
+  cover: defaultCover,
+  coverPageEnabled: true,
+  coverImageHeight: 37,
+  coverImageRounded: false,
+  coverSummaryLength: 42,
+  coverBodyRatio: 0,
+  coverTitleFontSize: 34,
+  coverSubtitleFontSize: 20,
+  coverSummaryFontSize: 22,
+  coverFooterFontSize: 16,
+  coverTitleFontWeight: 'current',
+  coverSubtitleFontWeight: 'light',
+  coverSummaryFontWeight: 'current',
+  coverFooterFontWeight: 'current',
   showCover: true,
   showTitle: true,
   showAuthor: true,
   showCategory: true,
   showFooter: true,
-  footerText: 'SHI XU · 拾序',
+  footerText: '拾序 · 生活手记',
   headerFooterFontSize: 10,
   metaFontSize: 12,
   fontSize: 16,
-  lineHeight: 1.75,
+  lineHeight: 1.8,
   fontFamily: 'kai',
   textColor: '#302e2b',
   watermark: '',
@@ -52,7 +101,7 @@ export const defaultDraft: Draft = {
   backgroundImage: '',
   backgroundFit: 'cover',
   texture: 'paper',
-  ratio: '3:5',
+  ratio: '3:4',
   customWidth: 1080,
   customHeight: 1800,
   headerEnabled: false,

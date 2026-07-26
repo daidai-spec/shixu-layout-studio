@@ -3,12 +3,12 @@ import { toPng } from 'html-to-image'
 import JSZip from 'jszip'
 import {
   AlignCenter, AlignLeft, AlignRight, Archive, Bold, ChevronLeft, ChevronRight,
-  Download, Eraser, FileDown, Heading1, Heading2, Heading3, ImagePlus, Italic,
-  LayoutTemplate, Minus, Palette, Pilcrow, Redo2, Save, Settings2, Sparkles,
-  Strikethrough, Type, Underline, Upload, X,
+  Battery, Download, Eraser, FileDown, Heading1, Heading2, Heading3, ImagePlus, Italic,
+  LayoutTemplate, Heart, MessageCircle, Minus, Palette, Pilcrow, Redo2, Save,
+  Send, Settings2, Signal, Sparkles, Star, Strikethrough, Underline, Upload, Wifi, X,
 } from 'lucide-react'
 import { backgroundOptions, defaultDraft, presets, STORAGE_KEY, textColorOptions } from './defaults'
-import { CANVAS_WIDTH, Card, canvasHeight, fontStack, textureClass } from './Card'
+import { CANVAS_WIDTH, Card, canvasHeight, cardBackgroundStyle, fontStack, textureClass } from './Card'
 import {
   backgroundPaint, cardColorVars, gradientBackground, hexToRgb, normalizeGradientStops, normalizeHexColor, rgbToHex,
 } from './colors'
@@ -17,23 +17,67 @@ import { paginate, setMeasureHtml } from './pagination'
 import {
   MAX_CUSTOM_HEIGHT, MAX_CUSTOM_WIDTH, MIN_CUSTOM_SIZE, targetSizeForDraft,
 } from './sizing'
-import type { BackgroundGradientStop, Draft } from './types'
+import type { BackgroundGradientStop, CoverWeightMode, Draft } from './types'
+import xiaohongshuLogo from './assets/xiaohongshu-logo.svg'
 
 type Tab = 'content' | 'style' | 'layout'
 type ColorMode = 'rgb' | 'hex'
+type PreviewMode = 'canvas' | 'note' | 'cover'
 type DraftPatch = Partial<Draft>
+type CoverWeightKey = 'coverTitleFontWeight' | 'coverSubtitleFontWeight' | 'coverSummaryFontWeight' | 'coverFooterFontWeight'
 const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
 const WORKSPACE_SPLIT_KEY = 'shixu.workspacePreviewWidth'
 const WORKSPACE_RESIZER_WIDTH = 10
 const MIN_PREVIEW_PANEL_WIDTH = 430
 const MIN_EDITOR_PANEL_WIDTH = 430
-const VALID_RATIOS = new Set(['2:3', '3:4', '3:5', '1:1', '4:3', '16:9', '9:16', 'custom'])
+const LAYOUT_RATIO_OPTIONS = ['3:4', '1:1', '4:3', '16:9', 'custom'] as const
+const VALID_RATIOS = new Set(LAYOUT_RATIO_OPTIONS)
 const LEGACY_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n<!-- page-break -->\n\n## 第二页，从容继续'
 const MIGRATED_SAMPLE_BREAK = '点击编辑器上方的「分页」可以在光标处插入手动分页标记。\n\n## 第二页，从容继续'
+const LEGACY_COVER_FONT_PRESET = {
+  coverTitleFontSize: 42,
+  coverSubtitleFontSize: 26,
+  coverSummaryFontSize: 29,
+  coverFooterFontSize: 22,
+}
+const COVER_FONT_PRESET = {
+  coverTitleFontSize: 34,
+  coverSubtitleFontSize: 20,
+  coverSummaryFontSize: 23,
+  coverFooterFontSize: 16,
+}
+const COVER_WEIGHT_OPTIONS: Array<{ value: CoverWeightMode; label: string }> = [
+  { value: 'current', label: '当前' },
+  { value: 'light', label: '细一点' },
+]
+const PREVIEW_MODE_OPTIONS: Array<{ value: PreviewMode; label: string }> = [
+  { value: 'canvas', label: '导出画布' },
+  { value: 'note', label: '笔记预览' },
+  { value: 'cover', label: '封面预览' },
+]
+
+function previewText(value: string, maxLength = 58) {
+  const text = value
+    .replace(/\{\{image:[a-zA-Z0-9_-]+\}\}/g, '')
+    .replace(/\{#[0-9a-fA-F]{3,8}\|([^}]+)\}/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~`>#|-]/g, '')
+    .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text
+}
 
 function normalizeDraft(value: Partial<Draft>): Draft {
   const draft = { ...defaultDraft, ...value }
   if (!VALID_RATIOS.has(draft.ratio)) draft.ratio = defaultDraft.ratio
+  const legacyCoverRadius = (value as Partial<Draft> & { coverImageRadius?: unknown }).coverImageRadius
+  if (value.coverImageRounded === undefined && legacyCoverRadius !== undefined) {
+    draft.coverImageRounded = Number(legacyCoverRadius) > 0
+  }
+  ;(Object.keys(COVER_FONT_PRESET) as Array<keyof typeof COVER_FONT_PRESET>).forEach(key => {
+    if (draft[key] === LEGACY_COVER_FONT_PRESET[key]) draft[key] = COVER_FONT_PRESET[key]
+  })
   if (draft.content.includes(LEGACY_SAMPLE_BREAK)) {
     draft.content = draft.content.replace(LEGACY_SAMPLE_BREAK, MIGRATED_SAMPLE_BREAK)
   }
@@ -152,6 +196,7 @@ function App() {
   const [busy, setBusy] = useState('')
   const [fontName, setFontName] = useState('')
   const [colorMode, setColorMode] = useState<ColorMode>('rgb')
+  const [previewMode, setPreviewMode] = useState<PreviewMode>('canvas')
   const [hexInput, setHexInput] = useState('')
   const [backgroundEditorOpen, setBackgroundEditorOpen] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
@@ -191,13 +236,25 @@ function App() {
     const first = firstMeasureRef.current
     const regular = regularMeasureRef.current
     if (!first || !regular) return
-    const next = paginate(draft.content, (source, firstPage) => {
+
+    if (draft.coverPageEnabled) {
+      const contentPages = paginate(draft.content, (source) => {
+        setMeasureHtml(regular, source, draft.contentImages)
+        return regular.scrollHeight <= regular.clientHeight + 1
+      })
+      const next = ['', ...contentPages.filter(page => page.trim())]
+      setPages(next)
+      setCurrentPage(page => Math.min(page, next.length - 1))
+      return
+    }
+
+    const contentPages = paginate(draft.content, (source, firstPage) => {
       const element = firstPage ? first : regular
       setMeasureHtml(element, source, draft.contentImages)
       return element.scrollHeight <= element.clientHeight + 1
     })
-    setPages(next)
-    setCurrentPage(page => Math.min(page, next.length - 1))
+    setPages(contentPages)
+    setCurrentPage(page => Math.min(page, contentPages.length - 1))
   }, [draft])
 
   useEffect(() => {
@@ -233,6 +290,16 @@ function App() {
   const backgroundMode = draft.backgroundMode ?? defaultDraft.backgroundMode
   const backgroundStops = useMemo(() => normalizeGradientStops(draft.backgroundGradientStops), [draft.backgroundGradientStops])
   const backgroundAngle = draft.backgroundGradientAngle ?? defaultDraft.backgroundGradientAngle
+  const notePreviewScale = 356 / CANVAS_WIDTH
+  const xhsCoverHeight = 166 * 4 / 3
+  const xhsCoverScale = Math.max(166 / CANVAS_WIDTH, xhsCoverHeight / canvasHeight(draft))
+  const xhsCoverWidth = CANVAS_WIDTH * xhsCoverScale
+  const xhsCoverScaledHeight = canvasHeight(draft) * xhsCoverScale
+  const xhsCoverOffsetX = Math.max(0, (xhsCoverWidth - 166) / 2)
+  const xhsCoverOffsetY = Math.max(0, (xhsCoverScaledHeight - xhsCoverHeight) / 2)
+  const noteCaption = previewText(draft.summary || draft.content, 68)
+  const coverTitle = previewText(draft.title || '未命名笔记', 30)
+  const displayAuthor = draft.author || draft.headerText || draft.footerText || '拾序·生活手记'
   const solidBackground = normalizeHexColor(
     draft.background?.startsWith('#') ? draft.background : backgroundStops[0]?.color,
     defaultDraft.background,
@@ -252,6 +319,27 @@ function App() {
     if (/^[0-9A-F]{3}$/.test(next) || /^[0-9A-F]{6}$/.test(next)) {
       patch({ textColor: normalizeHexColor(`#${next}`) })
     }
+  }
+
+  const renderCoverWeightControl = (key: CoverWeightKey) => {
+    const current = draft[key] ?? defaultDraft[key]
+    return (
+      <div className="cover-weight-field">
+        <span>字重</span>
+        <div className="cover-weight-options">
+          {COVER_WEIGHT_OPTIONS.map(option => (
+            <button
+              type="button"
+              key={option.value}
+              className={current === option.value ? 'active' : ''}
+              onClick={() => patch({ [key]: option.value } as DraftPatch)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
   }
 
   const patchGradientBackground = (
@@ -638,8 +726,8 @@ function App() {
   }
 
   const clearContent = () => {
-    if (window.confirm('清空标题、作者、分类、封面和正文？版式设置会保留。')) {
-      patch({ title: '', author: '', category: '', cover: '', content: '', contentImages: {} })
+    if (window.confirm('清空标题、副标题、总结、分类、封面和正文？作者与页脚会保留。')) {
+      patch({ title: '', subtitle: '', summary: '', category: '', cover: '', content: '', contentImages: {} })
       setCurrentPage(0)
     }
   }
@@ -648,7 +736,7 @@ function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">拾</span>
+          <img className="brand-mark" src={xiaohongshuLogo} alt="" aria-hidden="true" />
           <div><strong>拾序</strong><span>小红书排版工作台</span></div>
         </div>
         <div className="top-actions">
@@ -669,32 +757,149 @@ function App() {
             <div>
               <span className="eyebrow">LIVE PREVIEW</span>
               <h2>实时预览</h2>
-              <p>默认使用 3:5 长图比例，可根据小红书封面、正文流或横图场景灵活调整。</p>
+              <p>默认使用独立首页模式，可根据小红书封面、正文流或横图场景灵活调整。</p>
             </div>
             <span className="resolution">{targetSize.width} × {targetSize.height} px</span>
           </div>
 
-          <div className="preview-stage">
-            <div
-              className="preview-frame"
-              style={{
-                width: CANVAS_WIDTH * previewScale,
-                height: canvasHeight(draft) * previewScale,
-              }}
-            >
-              <div style={{ transform: `scale(${previewScale})`, transformOrigin: 'top left' }}>
-                <Card
-                  draft={draft}
-                  page={pages[currentPage] || ''}
-                  index={currentPage}
-                  total={pages.length}
-                  onImageResize={(id, size) => updateContentImage(id, size)}
-                  onImageDelete={removeContentImage}
-                />
-              </div>
-            </div>
+          <div className="preview-mode-tabs" role="group" aria-label="预览模式">
+            {PREVIEW_MODE_OPTIONS.map(option => (
+              <button
+                key={option.value}
+                type="button"
+                className={previewMode === option.value ? 'active' : ''}
+                onClick={() => setPreviewMode(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="xhs-preview-rule">
+            {previewMode === 'cover'
+              ? '封面预览按小红书 3:4 信息流卡片裁切，重点检查主体和标题是否露出。'
+              : previewMode === 'note'
+                ? '笔记预览按详情页宽度等比展示图片，长图通过页面滚动查看。'
+                : '导出画布展示最终生成图片尺寸。'}
           </div>
 
+          <div className={`preview-stage ${previewMode !== 'canvas' ? 'is-xhs-preview' : ''}`}>
+            {previewMode === 'canvas' && (
+              <div
+                className="preview-frame"
+                style={{
+                  width: CANVAS_WIDTH * previewScale,
+                  height: canvasHeight(draft) * previewScale,
+                }}
+              >
+                <div style={{ transform: `scale(${previewScale})`, transformOrigin: 'top left' }}>
+                  <Card
+                    draft={draft}
+                    page={pages[currentPage] || ''}
+                    index={currentPage}
+                    total={pages.length}
+                    onCoverImageHeightChange={height => patch({ coverImageHeight: height })}
+                    onImageResize={(id, size) => updateContentImage(id, size)}
+                    onImageDelete={removeContentImage}
+                  />
+                </div>
+              </div>
+            )}
+
+            {previewMode === 'note' && (
+              <div className="xhs-phone">
+                <div className="xhs-status"><span>9:41</span><span><Signal size={17} /><Wifi size={17} /><Battery size={22} /></span></div>
+                <div className="xhs-note-nav">
+                  <button type="button" aria-label="返回"><ChevronLeft size={28} /></button>
+                  <img src={xiaohongshuLogo} alt="" />
+                  <strong>{displayAuthor}</strong>
+                  <button type="button" className="xhs-follow">关注</button>
+                  <button type="button" aria-label="分享"><Send size={25} /></button>
+                </div>
+                <div className="xhs-note-scroll">
+                  <div className="xhs-note-image">
+                    <div
+                      className="xhs-card-scale"
+                      style={{
+                        width: CANVAS_WIDTH * notePreviewScale,
+                        height: canvasHeight(draft) * notePreviewScale,
+                      }}
+                    >
+                      <div style={{ transform: `scale(${notePreviewScale})`, transformOrigin: 'top left' }}>
+                        <Card draft={draft} page={pages[currentPage] || ''} index={currentPage} total={pages.length} exportMode />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="xhs-note-body">
+                    <strong>{coverTitle}</strong>
+                    <p>{noteCaption}<span> #{draft.category || '小红书排版'} #长图笔记</span></p>
+                    <small>编辑于 刚刚</small>
+                    <div className="xhs-comment-entry">
+                      <img src={xiaohongshuLogo} alt="" />
+                      <span>说点什么，让 TA 也认识看笔记的你</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="xhs-action-bar">
+                  <button type="button"><span>说点什么...</span></button>
+                  <button type="button"><Heart size={27} /> 点赞</button>
+                  <button type="button"><Star size={27} /> 收藏</button>
+                  <button type="button"><MessageCircle size={27} /> 评论</button>
+                </div>
+              </div>
+            )}
+
+            {previewMode === 'cover' && (
+              <div className="xhs-phone xhs-feed-phone">
+                <div className="xhs-status"><span>9:41</span><span><Signal size={17} /><Wifi size={17} /><Battery size={22} /></span></div>
+                <div className="xhs-feed-head">
+                  <strong>发现</strong>
+                  <span>关注</span>
+                  <span>附近</span>
+                </div>
+                <div className="xhs-feed-search">搜索小红书笔记</div>
+                <div className="xhs-feed-grid">
+                  <article className="xhs-feed-card is-primary">
+                    <div className="xhs-feed-cover">
+                      <div
+                        className="xhs-feed-scale"
+                        style={{
+                          width: xhsCoverWidth,
+                          height: xhsCoverScaledHeight,
+                          transform: `translate(-${xhsCoverOffsetX}px, -${xhsCoverOffsetY}px)`,
+                        }}
+                      >
+                        <div style={{ transform: `scale(${xhsCoverScale})`, transformOrigin: 'top left' }}>
+                          <Card draft={draft} page={pages[0] || ''} index={0} total={pages.length} exportMode />
+                        </div>
+                      </div>
+                    </div>
+                    <h3>{coverTitle}</h3>
+                    <div className="xhs-feed-meta"><img src={xiaohongshuLogo} alt="" /><span>{displayAuthor}</span><Heart size={14} /></div>
+                  </article>
+                  <article className="xhs-feed-card">
+                    <div className="xhs-feed-cover">
+                      <div
+                        className="xhs-feed-scale"
+                        style={{
+                          width: xhsCoverWidth,
+                          height: xhsCoverScaledHeight,
+                          transform: `translate(-${xhsCoverOffsetX}px, -${xhsCoverOffsetY}px)`,
+                        }}
+                      >
+                        <div style={{ transform: `scale(${xhsCoverScale})`, transformOrigin: 'top left' }}>
+                          <Card draft={draft} page={pages[1] || pages[0] || ''} index={Math.min(1, pages.length - 1)} total={pages.length} exportMode />
+                        </div>
+                      </div>
+                    </div>
+                    <h3>{pages.length > 1 ? '正文页在信息流中的缩略效果' : '第一页封面缩略效果'}</h3>
+                    <div className="xhs-feed-meta"><img src={xiaohongshuLogo} alt="" /><span>{displayAuthor}</span><Heart size={14} /></div>
+                  </article>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {previewMode !== 'cover' && (
           <div className="page-nav">
             <button onClick={() => setCurrentPage(p => Math.max(0, p - 1))} disabled={currentPage === 0} aria-label="上一页">
               <ChevronLeft size={18} />
@@ -714,6 +919,7 @@ function App() {
               <ChevronRight size={18} />
             </button>
           </div>
+          )}
 
           <div className="preview-actions">
             <button className="button secondary" onClick={exportOne} disabled={Boolean(busy)}>
@@ -753,10 +959,23 @@ function App() {
               <>
                 <div className="panel-title"><div><span className="eyebrow">CONTENT</span><h2>写下你的内容</h2></div><span>{draft.content.length} 字符</span></div>
                 <label><span>标题</span><input value={draft.title} onChange={e => patch({ title: e.target.value })} /></label>
-                <div className="field-grid two">
-                  <label><span>作者</span><input value={draft.author} onChange={e => patch({ author: e.target.value })} /></label>
+                {draft.coverPageEnabled && (
+                  <>
+                    <label><span>首页副标题</span><input value={draft.subtitle} onChange={e => patch({ subtitle: e.target.value })} placeholder="例如：企业不为你的“美感”买单！" /></label>
+                    <label>
+                      <span>首页总结</span>
+                      <textarea
+                        className="summary-input"
+                        value={draft.summary}
+                        onChange={e => patch({ summary: e.target.value })}
+                        placeholder="例如：90% 设计师正在无效内卷"
+                      />
+                    </label>
+                  </>
+                )}
+                {!draft.coverPageEnabled && (
                   <label><span>内容分类</span><input value={draft.category} onChange={e => patch({ category: e.target.value })} placeholder="例如：生活方式" /></label>
-                </div>
+                )}
                 <div
                   className="cover-field"
                   tabIndex={0}
@@ -770,6 +989,27 @@ function App() {
                     <span className="label-text">封面图片</span>
                     <small>支持点击选择、Ctrl+V 粘贴或拖拽上传</small>
                   </div>
+                  {draft.coverPageEnabled && (
+                    <div className="cover-radius-control">
+                      <span>封面样式</span>
+                      <div className="cover-radius-options">
+                        <button
+                          type="button"
+                          className={!draft.coverImageRounded ? 'active' : ''}
+                          onClick={() => patch({ coverImageRounded: false })}
+                        >
+                          直角
+                        </button>
+                        <button
+                          type="button"
+                          className={draft.coverImageRounded ? 'active' : ''}
+                          onClick={() => patch({ coverImageRounded: true })}
+                        >
+                          圆角
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {draft.cover ? (
                     <div className="cover-thumb"><img src={draft.cover} alt="" /><button onClick={() => patch({ cover: '' })}><X size={14} /></button></div>
                   ) : (
@@ -801,37 +1041,43 @@ function App() {
                             title="拖动到正文编辑器可改变图片位置"
                           />
                           <div className="inline-image-controls">
-                            <label><span>占位比例</span><select value={image.ratio} onChange={e => updateContentImage(id, { ratio: e.target.value, widthPercent: undefined, heightPx: undefined })}>
-                              <option value="auto">原图比例</option><option value="1:1">1:1</option><option value="4:3">4:3</option>
-                              <option value="3:4">3:4</option><option value="3:2">3:2</option><option value="2:3">2:3</option>
-                              <option value="16:9">16:9</option><option value="9:16">9:16</option><option value="3:5">3:5</option>
-                            </select></label>
+                            {/*
+                              占位比例暂时下线。正文图片默认 4:3，用户可直接通过手动拖拽尺寸调整。
+                              <label><span>占位比例</span><select value={image.ratio} onChange={e => updateContentImage(id, { ratio: e.target.value, widthPercent: undefined, heightPx: undefined })}>
+                                <option value="auto">原图比例</option><option value="1:1">1:1</option><option value="4:3">4:3</option>
+                                <option value="3:4">3:4</option><option value="3:2">3:2</option><option value="2:3">2:3</option>
+                                <option value="16:9">16:9</option><option value="9:16">9:16</option><option value="3:5">3:5</option>
+                              </select></label>
+                            */}
                             <div className="manual-size-readout">
                               <span>手动尺寸</span>
                               <strong>{image.widthPercent && image.heightPx ? `${image.widthPercent}% × ${image.heightPx}px` : '未调整'}</strong>
                             </div>
-                            <div className="image-fit-field">
-                              <span>填充方式</span>
-                              <div className="image-fit-options">
-                                {[
-                                  ['fill', '填充'],
-                                  ['fit', '适应'],
-                                  ['tile', '平铺'],
-                                ].map(([value, label]) => {
-                                  const normalized = image.fit === 'cover' ? 'fill' : image.fit === 'contain' ? 'fit' : image.fit
-                                  return (
-                                    <button
-                                      type="button"
-                                      key={value}
-                                      className={normalized === value ? 'active' : ''}
-                                      onClick={() => updateContentImage(id, { fit: value as Draft['contentImages'][string]['fit'] })}
-                                    >
-                                      {label}
-                                    </button>
-                                  )
-                                })}
+                            {/*
+                              填充方式暂时下线，保留 image.fit 数据和渲染逻辑，后续需要可快速恢复。
+                              <div className="image-fit-field">
+                                <span>填充方式</span>
+                                <div className="image-fit-options">
+                                  {[
+                                    ['fill', '填充'],
+                                    ['fit', '适应'],
+                                    ['tile', '平铺'],
+                                  ].map(([value, label]) => {
+                                    const normalized = image.fit === 'cover' ? 'fill' : image.fit === 'contain' ? 'fit' : image.fit
+                                    return (
+                                      <button
+                                        type="button"
+                                        key={value}
+                                        className={normalized === value ? 'active' : ''}
+                                        onClick={() => updateContentImage(id, { fit: value as Draft['contentImages'][string]['fit'] })}
+                                      >
+                                        {label}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
                               </div>
-                            </div>
+                            */}
                           </div>
                           <button className="remove-inline-image" type="button" onClick={() => removeContentImage(id)} title="删除这张正文图片"><X size={15} /></button>
                         </div>
@@ -1142,25 +1388,84 @@ function App() {
                 <div className="panel-title"><div><span className="eyebrow">LAYOUT</span><h2>控制页面模块</h2></div></div>
                 <div className="layout-controls">
                   <fieldset>
-                    <legend>首屏模块</legend>
-                    <div className="toggle-list">
-                      {[
-                        ['showCover', '显示封面'], ['showTitle', '显示标题'], ['showAuthor', '显示作者'],
-                        ['showCategory', '显示分类'], ['showFooter', '显示页脚'], ['showPageNumber', '显示页码'],
-                        ['headerEnabled', '显示固定页眉'],
-                      ].map(([key, label]) => (
-                        <label key={key}><span>{label}</span><input type="checkbox" checked={Boolean(draft[key as keyof Draft])} onChange={e => patch({ [key]: e.target.checked })} /></label>
-                      ))}
+                    <legend>排版模式</legend>
+                    <div className="cover-mode-tabs" role="group" aria-label="排版模式">
+                      <button
+                        type="button"
+                        className={!draft.coverPageEnabled ? 'active' : ''}
+                        onClick={() => patch({ coverPageEnabled: false })}
+                      >
+                        直接排正文
+                      </button>
+                      <button
+                        type="button"
+                        className={draft.coverPageEnabled ? 'active' : ''}
+                        onClick={() => patch({ coverPageEnabled: true })}
+                      >
+                        独立首页
+                      </button>
                     </div>
-                    <div className="control-group module-align-control">
-                      <div className="control-label">对齐方式</div>
-                      <div className="align-buttons">
+                  </fieldset>
+                  <fieldset>
+                    <legend>{draft.coverPageEnabled ? '独立首页设置' : '正文首页设置'}</legend>
+                    {!draft.coverPageEnabled && (
+                      <div className="toggle-list">
                         {[
-                          ['left', AlignLeft], ['center', AlignCenter], ['right', AlignRight],
-                        ].map(([align, Icon]) => <button key={String(align)} className={draft.headerAlign === align ? 'active' : ''} onClick={() => patch({ headerAlign: align as Draft['headerAlign'] })}><Icon size={17} /></button>)}
+                          ['showCover', '显示封面'], ['showTitle', '显示标题'], ['showAuthor', '显示作者'],
+                          ['showCategory', '显示分类'], ['showFooter', '显示页脚'], ['showPageNumber', '显示页码'],
+                          ['headerEnabled', '显示固定页眉'],
+                        ].map(([key, label]) => (
+                          <label key={key}><span>{label}</span><input type="checkbox" checked={Boolean(draft[key as keyof Draft])} onChange={e => patch({ [key]: e.target.checked })} /></label>
+                        ))}
                       </div>
-                    </div>
-                    {(draft.showAuthor || draft.showCategory) && (
+                    )}
+                    {draft.coverPageEnabled && (
+                      <div className="cover-page-controls">
+                        <label className="range-field">
+                          <span className="range-title">顶部图片高度 <output>{draft.coverImageHeight ?? defaultDraft.coverImageHeight}%</output></span>
+                          <input type="range" min="18" max="42" value={draft.coverImageHeight ?? defaultDraft.coverImageHeight} onChange={e => patch({ coverImageHeight: Number(e.target.value) })} />
+                        </label>
+                        <div className="cover-type-row">
+                          <label className="range-field">
+                            <span className="range-title">标题字号 <output>{draft.coverTitleFontSize ?? defaultDraft.coverTitleFontSize}px</output></span>
+                            <input type="range" min="26" max="58" value={draft.coverTitleFontSize ?? defaultDraft.coverTitleFontSize} onChange={e => patch({ coverTitleFontSize: Number(e.target.value) })} />
+                          </label>
+                          {renderCoverWeightControl('coverTitleFontWeight')}
+                        </div>
+                        <div className="cover-type-row">
+                          <label className="range-field">
+                            <span className="range-title">副标题字号 <output>{draft.coverSubtitleFontSize ?? defaultDraft.coverSubtitleFontSize}px</output></span>
+                            <input type="range" min="18" max="40" value={draft.coverSubtitleFontSize ?? defaultDraft.coverSubtitleFontSize} onChange={e => patch({ coverSubtitleFontSize: Number(e.target.value) })} />
+                          </label>
+                          {renderCoverWeightControl('coverSubtitleFontWeight')}
+                        </div>
+                        <div className="cover-type-row">
+                          <label className="range-field">
+                            <span className="range-title">总结字号 <output>{draft.coverSummaryFontSize ?? defaultDraft.coverSummaryFontSize}px</output></span>
+                            <input type="range" min="18" max="42" value={draft.coverSummaryFontSize ?? defaultDraft.coverSummaryFontSize} onChange={e => patch({ coverSummaryFontSize: Number(e.target.value) })} />
+                          </label>
+                          {renderCoverWeightControl('coverSummaryFontWeight')}
+                        </div>
+                        <div className="cover-type-row">
+                          <label className="range-field">
+                            <span className="range-title">页脚字号 <output>{draft.coverFooterFontSize ?? defaultDraft.coverFooterFontSize}px</output></span>
+                            <input type="range" min="12" max="32" value={draft.coverFooterFontSize ?? defaultDraft.coverFooterFontSize} onChange={e => patch({ coverFooterFontSize: Number(e.target.value) })} />
+                          </label>
+                          {renderCoverWeightControl('coverFooterFontWeight')}
+                        </div>
+                      </div>
+                    )}
+                    {!draft.coverPageEnabled && (
+                      <div className="control-group module-align-control">
+                        <div className="control-label">对齐方式</div>
+                        <div className="align-buttons">
+                          {[
+                            ['left', AlignLeft], ['center', AlignCenter], ['right', AlignRight],
+                          ].map(([align, Icon]) => <button key={String(align)} className={draft.headerAlign === align ? 'active' : ''} onClick={() => patch({ headerAlign: align as Draft['headerAlign'] })}><Icon size={17} /></button>)}
+                        </div>
+                      </div>
+                    )}
+                    {!draft.coverPageEnabled && (draft.showAuthor || draft.showCategory) && (
                       <div className="module-detail-fields">
                         <label className="range-field">
                           <span className="range-title">作者与分类字号 <output>{metaFontSize}px</output></span>
@@ -1172,7 +1477,7 @@ function App() {
                   <fieldset>
                     <legend>图片比例</legend>
                     <div className="ratio-grid">
-                      {(['2:3', '3:4', '3:5', '1:1', '4:3', '16:9', '9:16', 'custom'] as const).map(ratio => (
+                      {LAYOUT_RATIO_OPTIONS.map(ratio => (
                         <button key={ratio} className={draft.ratio === ratio ? 'active' : ''} onClick={() => patch({ ratio })}>
                           <span className={`ratio-icon r-${ratio.replace(':', '-')}`} />{ratio === 'custom' ? '自定义' : ratio}
                         </button>
@@ -1185,11 +1490,12 @@ function App() {
                     </div>}
                   </fieldset>
                   <fieldset>
-                    <legend>页眉页脚设置</legend>
+                    <legend>账号与页眉页脚</legend>
                     <div className="header-footer-panel">
                       <div className="field-grid two">
+                        <label><span>作者/账号名</span><input value={draft.author} onChange={e => patch({ author: e.target.value })} placeholder="输入作者或账号名" /></label>
                         <label><span>页眉内容</span><input value={draft.headerText} onChange={e => patch({ headerText: e.target.value })} placeholder="输入页眉文字" /></label>
-                        <label><span>页脚内容</span><input value={draft.footerText} onChange={e => patch({ footerText: e.target.value })} placeholder="输入页脚文字" /></label>
+                        <label><span>{draft.coverPageEnabled ? '首页页脚' : '页脚内容'}</span><input value={draft.footerText} onChange={e => patch({ footerText: e.target.value })} placeholder="输入页脚文字" /></label>
                       </div>
                       <label className="range-field">
                         <span className="range-title">页眉页脚字号 <output>{headerFooterFontSize}px</output></span>
@@ -1234,11 +1540,7 @@ function MeasureCard({ draft, first = false, articleRef }: { draft: Draft; first
       style={{
         width: CANVAS_WIDTH,
         height: canvasHeight(draft),
-        background: backgroundPaint(draft),
-        backgroundImage: draft.backgroundImage ? `url("${draft.backgroundImage}")` : undefined,
-        backgroundSize: draft.backgroundFit === 'fill' ? '100% 100%' : draft.backgroundFit,
-        backgroundPosition: 'center',
-        backgroundRepeat: 'no-repeat',
+        ...cardBackgroundStyle(draft),
         fontFamily: fontStack(draft.fontFamily),
         ...cardColorVars(draft.textColor),
       }}
