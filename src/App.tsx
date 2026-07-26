@@ -5,7 +5,7 @@ import {
   AlignCenter, AlignLeft, AlignRight, Archive, Bold, ChevronLeft, ChevronRight,
   Battery, BookOpen, Code2, Download, Eraser, FileDown, Heading1, Heading2, Heading3, ImagePlus, Italic,
   LayoutTemplate, Heart, MessageCircle, Minus, Palette, Pilcrow, Redo2, Save,
-  Send, Settings2, Signal, Sparkles, Star, Strikethrough, Table2, Underline, Upload, Wifi, X,
+  Plus, Send, Settings2, Signal, Sparkles, Star, Strikethrough, Table2, Underline, Undo2, Upload, Wifi, X,
 } from 'lucide-react'
 import {
   backgroundOptions, coverPageManualContent, defaultDraft, directDefaultDraft, directManualContent,
@@ -28,6 +28,7 @@ type ColorMode = 'rgb' | 'hex'
 type PreviewMode = 'canvas' | 'note' | 'cover'
 type ContentEditorMode = 'reader' | 'source'
 type DraftPatch = Partial<Draft>
+type ContentHistoryEntry = Pick<Draft, 'content' | 'contentImages'>
 type CoverWeightKey = 'coverTitleFontWeight' | 'coverSubtitleFontWeight' | 'coverSummaryFontWeight' | 'coverFooterFontWeight'
 const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
 const WORKSPACE_SPLIT_KEY = 'shixu.workspacePreviewWidth'
@@ -86,6 +87,9 @@ function normalizeDraft(value: Partial<Draft>): Draft {
   })
   if (draft.content.includes(LEGACY_SAMPLE_BREAK)) {
     draft.content = draft.content.replace(LEGACY_SAMPLE_BREAK, MIGRATED_SAMPLE_BREAK)
+  }
+  if (!draft.cover && draft.showCover !== false) {
+    draft.cover = defaultDraft.cover
   }
   return draft
 }
@@ -212,6 +216,47 @@ function escapeTableCell(value: string) {
   return value.replace(/\|/g, '\\|').trim()
 }
 
+function tableCellContent(cell: Element) {
+  const html = cell.innerHTML.trim()
+  return html === '<br>' ? '' : html
+}
+
+function tableColumnWidths(table: HTMLElement) {
+  const firstRow = table.querySelector('tr')
+  if (!firstRow) return []
+  return Array.from(firstRow.children).map(cell => {
+    const width = Number.parseFloat((cell as HTMLElement).style.width)
+    return Number.isFinite(width) && width > 0 ? width : 0
+  })
+}
+
+function normalizeTableWidths(widths: number[], fallbackCount: number) {
+  const count = Math.max(1, fallbackCount)
+  const next = Array.from({ length: count }, (_, index) => widths[index] || 0)
+  const total = next.reduce((sum, width) => sum + width, 0)
+  if (total <= 0) return Array.from({ length: count }, () => 100 / count)
+  return next.map(width => width > 0 ? width / total * 100 : 100 / count)
+}
+
+function tableNodeToHtml(table: HTMLElement, widths: number[]) {
+  const rows = Array.from(table.querySelectorAll('tr'))
+  const columnCount = Math.max(1, ...rows.map(row => row.children.length))
+  const normalizedWidths = normalizeTableWidths(widths, columnCount)
+  const htmlRows = rows.map((row, rowIndex) => {
+    const isHeader = row.parentElement?.tagName.toLowerCase() === 'thead' || rowIndex === 0
+    const tag = isHeader ? 'th' : 'td'
+    const cells = Array.from(row.children)
+    const htmlCells = Array.from({ length: columnCount }, (_, index) => {
+      const cell = cells[index]
+      const width = normalizedWidths[index]
+      const content = cell ? tableCellContent(cell) : ''
+      return `<${tag} style="width:${width.toFixed(2)}%">${content || '<br>'}</${tag}>`
+    })
+    return `<tr>${htmlCells.join('')}</tr>`
+  })
+  return `<table>${htmlRows.join('')}</table>`
+}
+
 function inlineNodeToMarkdown(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return textFromNode(node)
   if (!(node instanceof HTMLElement)) return ''
@@ -244,6 +289,9 @@ function inlineNodeToMarkdown(node: Node): string {
 }
 
 function tableNodeToMarkdown(table: HTMLElement) {
+  const widths = tableColumnWidths(table)
+  if (widths.some(Boolean)) return tableNodeToHtml(table, widths)
+
   const rows = Array.from(table.querySelectorAll('tr'))
     .map(row => Array.from(row.querySelectorAll('th,td')).map(cell => escapeTableCell(inlineNodeToMarkdown(cell))))
     .filter(row => row.length)
@@ -331,6 +379,14 @@ function currentEditableBlock(root: HTMLElement) {
   return element || root
 }
 
+function currentTableCell(root: HTMLElement) {
+  const selection = window.getSelection()
+  const anchor = selection?.anchorNode
+  if (!anchor || !root.contains(anchor)) return null
+  const element = anchor.nodeType === Node.ELEMENT_NODE ? anchor as HTMLElement : anchor.parentElement
+  return element?.closest('td,th') as HTMLTableCellElement | null
+}
+
 function createEditorTable() {
   const table = document.createElement('table')
   table.innerHTML = [
@@ -352,6 +408,7 @@ function App() {
   const [previewMode, setPreviewMode] = useState<PreviewMode>('canvas')
   const [contentEditorMode, setContentEditorMode] = useState<ContentEditorMode>('reader')
   const [slashMenuOpen, setSlashMenuOpen] = useState(false)
+  const [readerTableActive, setReaderTableActive] = useState(false)
   const [hexInput, setHexInput] = useState('')
   const [backgroundEditorOpen, setBackgroundEditorOpen] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
@@ -370,17 +427,73 @@ function App() {
   const regularMeasureRef = useRef<HTMLElement>(null)
   const exportRefs = useRef<(HTMLDivElement | null)[]>([])
   const paginationTimer = useRef<number>()
+  const contentUndoStack = useRef<ContentHistoryEntry[]>([])
+
+  const rememberContentHistory = useCallback((value: Draft) => {
+    const last = contentUndoStack.current.at(-1)
+    if (last?.content === value.content) return
+    contentUndoStack.current.push({
+      content: value.content,
+      contentImages: { ...value.contentImages },
+    })
+    if (contentUndoStack.current.length > 80) contentUndoStack.current.shift()
+  }, [])
 
   const patch = useCallback((next: DraftPatch) => {
     setDraft(value => ({ ...value, ...next }))
     setSaved(false)
   }, [])
 
+  const patchContent = useCallback((content: string) => {
+    setDraft(value => {
+      if (value.content === content) return value
+      rememberContentHistory(value)
+      return { ...value, content }
+    })
+    setSaved(false)
+  }, [rememberContentHistory])
+
+  const undoContent = useCallback(() => {
+    const previous = contentUndoStack.current.pop()
+    if (!previous) return
+    setDraft(value => ({
+      ...value,
+      content: previous.content,
+      contentImages: previous.contentImages,
+    }))
+    setSaved(false)
+    requestAnimationFrame(() => {
+      if (contentEditorMode === 'reader') {
+        const reader = readerRef.current
+        if (reader) {
+          reader.innerHTML = markdownToHtml(previous.content, previous.contentImages)
+          reader.focus()
+          placeCaretInside(reader)
+          setReaderTableActive(false)
+        }
+        return
+      }
+      editorRef.current?.focus()
+    })
+  }, [contentEditorMode])
+
   useEffect(() => {
     const reader = readerRef.current
     if (!reader || contentEditorMode !== 'reader' || document.activeElement === reader) return
     reader.innerHTML = markdownToHtml(draft.content, draft.contentImages)
   }, [contentEditorMode, draft.content, draft.contentImages])
+
+  const refreshReaderTableActive = useCallback(() => {
+    const reader = readerRef.current
+    setReaderTableActive(Boolean(reader && currentTableCell(reader)))
+  }, [])
+
+  useEffect(() => {
+    if (contentEditorMode !== 'reader') return
+    const onSelectionChange = () => refreshReaderTableActive()
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [contentEditorMode, refreshReaderTableActive])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -648,7 +761,7 @@ function App() {
     const end = textarea.selectionEnd
     const selected = draft.content.slice(start, end) || placeholder
     const content = `${draft.content.slice(0, start)}${before}${selected}${after}${draft.content.slice(end)}`
-    patch({ content })
+    patchContent(content)
     requestAnimationFrame(() => {
       textarea.focus()
       textarea.setSelectionRange(start + before.length, start + before.length + selected.length)
@@ -660,7 +773,7 @@ function App() {
     const textarea = editorRef.current
     if (!textarea) return
     const point = textarea.selectionStart
-    patch({ content: draft.content.slice(0, point) + table + draft.content.slice(point) })
+    patchContent(draft.content.slice(0, point) + table + draft.content.slice(point))
     requestAnimationFrame(() => {
       textarea.focus()
       textarea.setSelectionRange(point + table.length, point + table.length)
@@ -672,7 +785,7 @@ function App() {
     if (!textarea) return
     const start = textarea.selectionStart
     const lineStart = draft.content.lastIndexOf('\n', start - 1) + 1
-    patch({ content: `${draft.content.slice(0, lineStart)}${'#'.repeat(level)} ${draft.content.slice(lineStart)}` })
+    patchContent(`${draft.content.slice(0, lineStart)}${'#'.repeat(level)} ${draft.content.slice(lineStart)}`)
     requestAnimationFrame(() => textarea.focus())
   }
 
@@ -681,7 +794,7 @@ function App() {
     if (!textarea) return
     const point = textarea.selectionStart
     const marker = '\n\n<!-- page-break -->\n\n'
-    patch({ content: draft.content.slice(0, point) + marker + draft.content.slice(point) })
+    patchContent(draft.content.slice(0, point) + marker + draft.content.slice(point))
     requestAnimationFrame(() => {
       textarea.focus()
       textarea.setSelectionRange(point + marker.length, point + marker.length)
@@ -752,20 +865,23 @@ function App() {
       const optimized = await optimizeImage(file, 1800, 0.88)
       const id = `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
       const marker = `\n\n{{image:${id}}}\n\n`
-      setDraft(value => ({
-        ...value,
-        content: value.content.slice(0, point) + marker + value.content.slice(point),
-        contentImages: {
-          ...value.contentImages,
-          [id]: {
-            data: optimized.data,
-            ratio: '4:3',
-            fit: 'fill',
-            naturalWidth: optimized.width,
-            naturalHeight: optimized.height,
+      setDraft(value => {
+        rememberContentHistory(value)
+        return {
+          ...value,
+          content: value.content.slice(0, point) + marker + value.content.slice(point),
+          contentImages: {
+            ...value.contentImages,
+            [id]: {
+              data: optimized.data,
+              ratio: '4:3',
+              fit: 'fill',
+              naturalWidth: optimized.width,
+              naturalHeight: optimized.height,
+            },
           },
-        },
-      }))
+        }
+      })
       setSaved(false)
       requestAnimationFrame(() => {
         const caret = point + marker.length
@@ -795,7 +911,7 @@ function App() {
   const syncReaderContent = (element: HTMLElement) => {
     const content = editableHtmlToMarkdown(element)
     if (draft.content === content) return
-    patch({ content })
+    patchContent(content)
   }
 
   const runReaderCommand = (command: string, value?: string) => {
@@ -843,8 +959,158 @@ function App() {
     }
 
     setSlashMenuOpen(false)
+    refreshReaderTableActive()
     placeCaretInside(table.querySelector('td') || nextParagraph, false)
     syncReaderContent(reader)
+  }
+
+  const insertReaderTableRow = () => {
+    const reader = readerRef.current
+    if (!reader) return
+    reader.focus()
+    const cell = currentTableCell(reader)
+    if (!cell) {
+      insertReaderTable()
+      return
+    }
+    const row = cell.parentElement as HTMLTableRowElement | null
+    const table = cell.closest('table')
+    if (!row || !table) return
+    const columnCount = Math.max(1, ...Array.from(table.querySelectorAll('tr')).map(item => item.children.length))
+    const nextRow = document.createElement('tr')
+    Array.from({ length: columnCount }).forEach(() => {
+      const item = document.createElement('td')
+      item.innerHTML = '<br>'
+      nextRow.appendChild(item)
+    })
+    if (row.parentElement?.tagName.toLowerCase() === 'thead') {
+      let tbody = table.querySelector('tbody')
+      if (!tbody) {
+        tbody = document.createElement('tbody')
+        table.appendChild(tbody)
+      }
+      tbody.prepend(nextRow)
+    } else {
+      row.after(nextRow)
+    }
+    placeCaretInside(nextRow.querySelector('td') || nextRow)
+    refreshReaderTableActive()
+    syncReaderContent(reader)
+  }
+
+  const insertReaderTableColumn = () => {
+    const reader = readerRef.current
+    if (!reader) return
+    reader.focus()
+    const cell = currentTableCell(reader)
+    if (!cell) {
+      insertReaderTable()
+      return
+    }
+    const table = cell.closest('table')
+    const row = cell.parentElement
+    if (!table || !row) return
+    const index = Array.from(row.children).indexOf(cell)
+    let targetCell: HTMLElement | null = null
+    Array.from(table.querySelectorAll('tr')).forEach(item => {
+      const cells = Array.from(item.children)
+      const reference = cells[Math.max(0, Math.min(index, cells.length - 1))]
+      const tag = item.parentElement?.tagName.toLowerCase() === 'thead' ? 'th' : 'td'
+      const nextCell = document.createElement(tag)
+      nextCell.innerHTML = '<br>'
+      if (reference) reference.after(nextCell)
+      else item.appendChild(nextCell)
+      if (item === row) targetCell = nextCell
+    })
+    placeCaretInside(targetCell || cell)
+    refreshReaderTableActive()
+    syncReaderContent(reader)
+  }
+
+  const currentReaderTable = () => {
+    const reader = readerRef.current
+    const cell = reader ? currentTableCell(reader) : null
+    return cell?.closest('table') as HTMLTableElement | null
+  }
+
+  const applyReaderTableWidths = (table: HTMLTableElement, widths: number[]) => {
+    const normalized = normalizeTableWidths(widths, Math.max(1, ...Array.from(table.querySelectorAll('tr')).map(row => row.children.length)))
+    Array.from(table.querySelectorAll('tr')).forEach(row => {
+      Array.from(row.children).forEach((cell, index) => {
+        ;(cell as HTMLElement).style.width = `${normalized[index]?.toFixed(2) || (100 / normalized.length).toFixed(2)}%`
+      })
+    })
+  }
+
+  const distributeReaderTableColumns = () => {
+    const reader = readerRef.current
+    const table = currentReaderTable()
+    if (!reader || !table) return
+    const columnCount = Math.max(1, ...Array.from(table.querySelectorAll('tr')).map(row => row.children.length))
+    applyReaderTableWidths(table, Array.from({ length: columnCount }, () => 100 / columnCount))
+    syncReaderContent(reader)
+  }
+
+  const startReaderTableColumnResize = (event: React.PointerEvent<HTMLElement>) => {
+    const reader = readerRef.current
+    if (!reader) return
+    const target = event.target as HTMLElement | null
+    const cell = target?.closest('td,th') as HTMLTableCellElement | null
+    if (!cell || !reader.contains(cell)) return
+    const rect = cell.getBoundingClientRect()
+    if (rect.right - event.clientX > 8) return
+    const table = cell.closest('table') as HTMLTableElement | null
+    const row = cell.parentElement
+    if (!table || !row) return
+
+    const columnCount = Math.max(1, ...Array.from(table.querySelectorAll('tr')).map(item => item.children.length))
+    const index = Array.from(row.children).indexOf(cell)
+    const adjacentIndex = index < columnCount - 1 ? index + 1 : index - 1
+    if (adjacentIndex < 0) return
+
+    event.preventDefault()
+    const tableWidth = Math.max(1, table.getBoundingClientRect().width)
+    const startX = event.clientX
+    const firstRow = table.querySelector('tr')
+    const startWidths = firstRow
+      ? normalizeTableWidths(Array.from(firstRow.children).map(item => {
+        const width = Number.parseFloat((item as HTMLElement).style.width)
+        return Number.isFinite(width) && width > 0 ? width : item.getBoundingClientRect().width / tableWidth * 100
+      }), columnCount)
+      : Array.from({ length: columnCount }, () => 100 / columnCount)
+
+    const moveResize = (moveEvent: PointerEvent) => {
+      const delta = (moveEvent.clientX - startX) / tableWidth * 100
+      const nextWidths = [...startWidths]
+      const direction = adjacentIndex > index ? 1 : -1
+      const currentDelta = direction === 1 ? delta : -delta
+      const adjacentDelta = -currentDelta
+      const minWidth = Math.min(18, 84 / columnCount)
+      const current = Math.max(minWidth, startWidths[index] + currentDelta)
+      const adjacent = Math.max(minWidth, startWidths[adjacentIndex] + adjacentDelta)
+      const usedDelta = current - startWidths[index]
+      nextWidths[index] = current
+      nextWidths[adjacentIndex] = startWidths[adjacentIndex] - usedDelta
+      if (nextWidths[adjacentIndex] < minWidth) {
+        nextWidths[adjacentIndex] = minWidth
+        nextWidths[index] = startWidths[index] + startWidths[adjacentIndex] - minWidth
+      }
+      applyReaderTableWidths(table, nextWidths)
+    }
+
+    const stopResize = () => {
+      document.body.classList.remove('is-resizing-table-column')
+      window.removeEventListener('pointermove', moveResize)
+      window.removeEventListener('pointerup', stopResize)
+      window.removeEventListener('pointercancel', stopResize)
+      syncReaderContent(reader)
+      refreshReaderTableActive()
+    }
+
+    document.body.classList.add('is-resizing-table-column')
+    window.addEventListener('pointermove', moveResize)
+    window.addEventListener('pointerup', stopResize)
+    window.addEventListener('pointercancel', stopResize)
   }
 
   const applyReaderHeadingShortcut = (root: HTMLElement) => {
@@ -869,6 +1135,11 @@ function App() {
   const onReaderKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key === 'Escape') {
       setSlashMenuOpen(false)
+      return
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+      event.preventDefault()
+      undoContent()
       return
     }
     if (event.key === 'Enter' && slashMenuOpen) {
@@ -903,6 +1174,7 @@ function App() {
       const marker = `{{image:${id}}}`
       const oldPoint = value.content.indexOf(marker)
       if (oldPoint < 0) return value
+      rememberContentHistory(value)
       let point = requestedPoint
       let content = value.content.slice(0, oldPoint) + value.content.slice(oldPoint + marker.length)
       if (oldPoint < point) point -= marker.length
@@ -950,10 +1222,15 @@ function App() {
       .replace(/(?:\n[ \t]*){3,}/g, '\n\n')
       .trim()
 
-    patch({
-      content,
-      contentImages: nextImages,
+    setDraft(value => {
+      rememberContentHistory(value)
+      return {
+        ...value,
+        content,
+        contentImages: nextImages,
+      }
     })
+    setSaved(false)
   }
 
   const renderPage = async (index: number) => {
@@ -1404,6 +1681,8 @@ function App() {
                   {contentEditorMode === 'reader' ? (
                     <>
                       <div className="doc-toolbar" aria-label="阅读编辑工具栏">
+                        <button type="button" onMouseDown={event => event.preventDefault()} onClick={undoContent} title="撤回"><Undo2 size={17} /></button>
+                        <i />
                         <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => formatReaderBlock('h1')} title="一级标题"><Heading1 size={18} /></button>
                         <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => formatReaderBlock('h2')} title="二级标题"><Heading2 size={18} /></button>
                         <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => formatReaderBlock('h3')} title="三级标题"><Heading3 size={18} /></button>
@@ -1426,6 +1705,13 @@ function App() {
                         ))}
                         <i />
                         <button type="button" onMouseDown={event => event.preventDefault()} onClick={insertReaderTable} title="插入表格"><Table2 size={17} /></button>
+                        {readerTableActive && (
+                          <>
+                            <button type="button" className="table-action-button" onMouseDown={event => event.preventDefault()} onClick={insertReaderTableRow} title="增加行"><Plus size={14} /> 行</button>
+                            <button type="button" className="table-action-button" onMouseDown={event => event.preventDefault()} onClick={insertReaderTableColumn} title="增加列"><Plus size={14} /> 列</button>
+                            <button type="button" className="table-action-button" onMouseDown={event => event.preventDefault()} onClick={distributeReaderTableColumns} title="平均分布列宽">平均</button>
+                          </>
+                        )}
                         <button type="button" className="page-break-button" onMouseDown={event => event.preventDefault()} onClick={() => {
                           runReaderCommand('insertHTML', '<hr class="page-break-marker" data-page-break="true"><p><br></p>')
                         }} title="分页"><Minus size={15} /> 分页</button>
@@ -1442,6 +1728,7 @@ function App() {
                         <article
                           ref={readerRef}
                           className="markdown-body reader-markdown"
+                          style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }}
                           contentEditable
                           suppressContentEditableWarning
                           role="textbox"
@@ -1450,8 +1737,12 @@ function App() {
                           onInput={event => {
                             syncReaderContent(event.currentTarget)
                             updateSlashMenu(event.currentTarget)
+                            refreshReaderTableActive()
                           }}
                           onKeyDown={onReaderKeyDown}
+                          onKeyUp={refreshReaderTableActive}
+                          onClick={refreshReaderTableActive}
+                          onPointerDown={startReaderTableColumnResize}
                           onBlur={event => {
                             syncReaderContent(event.currentTarget)
                             window.setTimeout(() => setSlashMenuOpen(false), 120)
@@ -1466,6 +1757,8 @@ function App() {
                         <button onClick={() => insertHeading(1)} title="一级标题"><Heading1 size={17} /></button>
                         <button onClick={() => insertHeading(2)} title="二级标题"><Heading2 size={17} /></button>
                         <button onClick={() => insertHeading(3)} title="三级标题"><Heading3 size={17} /></button>
+                        <i />
+                        <button onClick={undoContent} title="撤回"><Undo2 size={16} /></button>
                         <i />
                         <button onClick={() => insert('**', '**')} title="加粗"><Bold size={16} /></button>
                         <button onClick={() => insert('*', '*')} title="斜体"><Italic size={16} /></button>
@@ -1482,9 +1775,15 @@ function App() {
                         ref={editorRef}
                         className={editorDropActive ? 'is-drop-active' : ''}
                         value={draft.content}
-                        onChange={e => patch({ content: e.target.value })}
+                        onChange={e => patchContent(e.target.value)}
                         onPaste={onEditorPaste}
                         onDrop={onEditorDrop}
+                        onKeyDown={event => {
+                          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+                            event.preventDefault()
+                            undoContent()
+                          }
+                        }}
                         onDragEnter={event => {
                           if (event.dataTransfer.types.includes('Files') || event.dataTransfer.types.includes(CONTENT_IMAGE_DRAG_TYPE)) {
                             event.preventDefault()

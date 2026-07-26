@@ -237,6 +237,9 @@ body.is-resizing-workspace * { cursor: col-resize !important; }
   width: auto; margin-left: auto; padding: 0 9px; display: inline-flex; gap: 5px;
   color: #716b63; font-size: 11px; font-weight: 800;
 }
+.doc-toolbar .table-action-button {
+  width: auto; padding: 0 8px; display: inline-flex; gap: 4px; font-size: 11px; font-weight: 800;
+}
 .doc-toolbar .color-dot::after,
 .toolbar .color-dot::after { content: ""; width: 13px; height: 13px; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
 .toolbar { min-height: 44px; padding: 6px 7px; display: flex; gap: 3px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid #ece8e1; background: #faf9f6; }
@@ -249,11 +252,11 @@ body.is-resizing-workspace * { cursor: col-resize !important; }
 .editor-box textarea:focus { outline: 0; }
 .content-reader {
   position: relative; min-height: clamp(380px, 44vh, 640px); max-height: 640px; overflow: auto;
-  padding: 22px 22px 30px; background: #fffdf8;
+  padding: 18px 18px 28px; background: #fffdf8;
 }
 .reader-markdown {
-  max-width: 620px; min-height: 320px; margin: 0 auto; overflow: visible; color: #34312e;
-  font-family: "Kaiti SC","STKaiti",serif; font-size: 15px; line-height: 1.85;
+  width: 100%; max-width: none; min-height: 320px; margin: 0; overflow: visible; color: #34312e;
+  font-family: "Kaiti SC","STKaiti",serif;
   padding: 2px; border-radius: 8px;
 }
 .reader-markdown:focus { outline: 0; box-shadow: none; background: transparent; }
@@ -271,6 +274,15 @@ body.is-resizing-workspace * { cursor: col-resize !important; }
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   font-size: 10px; font-weight: 800; transform: translateX(-50%);
 }
+.reader-markdown table { table-layout: fixed; }
+.reader-markdown th,.reader-markdown td { position: relative; }
+.reader-markdown th::after,.reader-markdown td::after {
+  content: ""; position: absolute; top: 0; right: -3px; width: 6px; height: 100%;
+  border-right: 1px solid transparent; cursor: col-resize;
+}
+.reader-markdown th:hover::after,.reader-markdown td:hover::after { border-right-color: rgba(217,79,66,.42); }
+body.is-resizing-table-column,
+body.is-resizing-table-column * { cursor: col-resize !important; user-select: none; }
 .slash-menu {
   position: sticky; top: 0; z-index: 5; width: 210px; margin: 0 0 10px calc(50% - min(310px, 50%));
   padding: 5px; border: 1px solid #e6e1da; border-radius: 10px; background: rgba(255,255,255,.96);
@@ -562,7 +574,7 @@ input[type=checkbox]:checked::after { transform: translateX(14px); }
 .markdown-body h1 { font-size: 1.45em; }.markdown-body h2 { font-size: 1.23em; }.markdown-body h3 { font-size: 1.08em; }
 .markdown-body blockquote { margin: .7em 0; padding: .45em .8em; border-left: 3px solid #d75a4e; color: var(--card-muted, #69635c); background: var(--card-softer, rgba(255,255,255,.4)); }
 .markdown-body ul,.markdown-body ol { margin: .45em 0 .7em; padding-left: 1.45em; }
-.markdown-body table { border-collapse: collapse; width: 100%; margin: .65em 0; font-size: .86em; background: var(--card-softer, rgba(255,255,255,.38)); }
+.markdown-body table { table-layout: fixed; border-collapse: collapse; width: 100%; margin: .65em 0; font-size: .86em; background: var(--card-softer, rgba(255,255,255,.38)); }
 .markdown-body th,.markdown-body td { border: 1px solid var(--card-soft, rgba(72,65,57,.18)); padding: .45em .55em; text-align: left; }
 .markdown-body th { background: rgba(217,79,66,.08); }
 .markdown-body code { font-size: .86em; background: var(--card-softer, rgba(50,45,40,.07)); border-radius: 4px; padding: .1em .3em; }
