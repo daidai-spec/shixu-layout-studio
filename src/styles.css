@@ -188,16 +188,16 @@ body.is-resizing-workspace * { cursor: col-resize !important; }
 .panel-scroll input:focus, .panel-scroll select:focus { border-color: #d59b95; }
 .field-grid { display: grid; gap: 12px; }
 .field-grid.two { grid-template-columns: 1fr 1fr; }
-.cover-field { display: grid; grid-template-columns: minmax(150px,1fr) minmax(190px,320px) auto; gap: 16px; align-items: center; border: 1px dashed #d9d2c8; border-radius: 12px; padding: 12px; margin-bottom: 17px; background: #fffdfa; }
+.cover-field { display: grid; grid-template-columns: minmax(150px,1fr) minmax(0,auto); gap: 16px; align-items: center; border: 1px dashed #d9d2c8; border-radius: 12px; padding: 12px; margin-bottom: 17px; background: #fffdfa; }
 .cover-field:focus { outline: 2px solid rgba(217,79,66,.22); border-color: #d99e98; }
 .cover-field > div:first-child { display: flex; flex-direction: column; gap: 3px; }
 .label-text { color: #5c5852; font-size: 12px; font-weight: 650; }
 .cover-field small, .font-upload small { color: #98928a; font-size: 10px; font-weight: 400; }
-.cover-radius-control { min-width: 0; display: grid; gap: 6px; }
-.cover-radius-control > span { color: #6b655d; font-size: 11px; font-weight: 700; }
+.cover-field-actions { display: flex; justify-content: flex-end; align-items: center; gap: 14px; min-width: 0; }
+.cover-radius-control { width: clamp(132px, 18vw, 190px); min-width: 132px; display: grid; gap: 6px; }
 .cover-radius-options { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fff; }
 .cover-radius-options button {
-  height: 32px; border: 0; border-right: 1px solid var(--line); background: #fff; color: #77716a;
+  height: 36px; border: 0; border-right: 1px solid var(--line); background: #fff; color: #77716a;
   cursor: pointer; font-size: 11px; font-weight: 800;
 }
 .cover-radius-options button:last-child { border-right: 0; }
@@ -554,7 +554,7 @@ input[type=checkbox]:checked::after { transform: translateX(14px); }
   .editor-panel { top: 62px; }
   .panel-scroll { padding: 22px 15px 40px; }
   .cover-field { grid-template-columns: 1fr; }
-  .cover-thumb { justify-self: start; }
+  .cover-field-actions { justify-content: flex-start; flex-wrap: wrap; }
   .field-grid.two { grid-template-columns: 1fr; }
   .preset-grid { grid-template-columns: 1fr 1fr; }
   .ratio-grid { grid-template-columns: repeat(4,1fr); }

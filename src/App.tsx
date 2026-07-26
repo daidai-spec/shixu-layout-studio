@@ -253,8 +253,11 @@ function App() {
       setMeasureHtml(element, source, draft.contentImages)
       return element.scrollHeight <= element.clientHeight + 1
     })
-    setPages(contentPages)
-    setCurrentPage(page => Math.min(page, contentPages.length - 1))
+    const visiblePages = contentPages.length > 1
+      ? contentPages.filter((page, index) => index > 0 || page.trim())
+      : contentPages
+    setPages(visiblePages)
+    setCurrentPage(page => Math.min(page, visiblePages.length - 1))
   }, [draft])
 
   useEffect(() => {
@@ -989,32 +992,33 @@ function App() {
                     <span className="label-text">封面图片</span>
                     <small>支持点击选择、Ctrl+V 粘贴或拖拽上传</small>
                   </div>
-                  {draft.coverPageEnabled && (
-                    <div className="cover-radius-control">
-                      <span>封面样式</span>
-                      <div className="cover-radius-options">
-                        <button
-                          type="button"
-                          className={!draft.coverImageRounded ? 'active' : ''}
-                          onClick={() => patch({ coverImageRounded: false })}
-                        >
-                          直角
-                        </button>
-                        <button
-                          type="button"
-                          className={draft.coverImageRounded ? 'active' : ''}
-                          onClick={() => patch({ coverImageRounded: true })}
-                        >
-                          圆角
-                        </button>
+                  <div className="cover-field-actions">
+	                    {draft.coverPageEnabled && (
+	                      <div className="cover-radius-control">
+	                        <div className="cover-radius-options">
+                          <button
+                            type="button"
+                            className={!draft.coverImageRounded ? 'active' : ''}
+                            onClick={() => patch({ coverImageRounded: false })}
+                          >
+                            直角
+                          </button>
+                          <button
+                            type="button"
+                            className={draft.coverImageRounded ? 'active' : ''}
+                            onClick={() => patch({ coverImageRounded: true })}
+                          >
+                            圆角
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                  {draft.cover ? (
-                    <div className="cover-thumb"><img src={draft.cover} alt="" /><button onClick={() => patch({ cover: '' })}><X size={14} /></button></div>
-                  ) : (
-                    <label className="upload-button"><ImagePlus size={16} /> 上传封面<input type="file" accept="image/*" onChange={onCover} /></label>
-                  )}
+                    )}
+                    {draft.cover ? (
+                      <div className="cover-thumb"><img src={draft.cover} alt="" /><button onClick={() => patch({ cover: '' })}><X size={14} /></button></div>
+                    ) : (
+                      <label className="upload-button"><ImagePlus size={16} /> 上传封面<input type="file" accept="image/*" onChange={onCover} /></label>
+                    )}
+                  </div>
                 </div>
 
                 <section className="content-image-module">
