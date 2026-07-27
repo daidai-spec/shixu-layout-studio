@@ -4,6 +4,18 @@ import type { ContentImage } from './types'
 
 marked.setOptions({ gfm: true, breaks: true })
 
+function customInlineSyntaxToHtml(source: string) {
+  return source
+    .replace(
+      /\{\s*weight\s*:\s*([1-9]00)\s*\|([\s\S]*?)\}/g,
+      '<span style="font-weight:$1">$2</span>',
+    )
+    .replace(
+      /\{(#[0-9a-fA-F]{3,8})\|([\s\S]*?)\}/g,
+      '<span style="color:$1">$2</span>',
+    )
+}
+
 export function markdownToHtml(source: string, images: Record<string, ContentImage> = {}) {
   const withPageBreaks = source.replace(
     /\n?\s*<!--\s*page-break\s*-->\s*\n?/gi,
@@ -29,11 +41,9 @@ export function markdownToHtml(source: string, images: Record<string, ContentIma
     const objectFit = image.fit === 'fit' || image.fit === 'contain' ? 'contain' : 'cover'
     return `<figure class="content-image" data-image-id="${id}" style="${figureStyle}"><img src="${image.data}" alt="正文图片" style="object-fit:${objectFit}"></figure>`
   })
-  const colored = withImages.replace(
-    /\{(#[0-9a-fA-F]{3,8})\|([^}]+)\}/g,
-    '<span style="color:$1">$2</span>',
-  )
-  return DOMPurify.sanitize(marked.parse(colored) as string, {
+  const parsed = marked.parse(withImages) as string
+  const weighted = customInlineSyntaxToHtml(parsed)
+  return DOMPurify.sanitize(weighted, {
     ALLOWED_TAGS: [
       'h1', 'h2', 'h3', 'p', 'strong', 'em', 'u', 's', 'del', 'span', 'br',
       'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'ol', 'li', 'blockquote',

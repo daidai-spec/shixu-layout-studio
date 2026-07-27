@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useRef } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
-import type { CoverWeightMode, Draft } from './types'
+import type { Draft } from './types'
 import { backgroundPaint, cardColorVars } from './colors'
 import { markdownToHtml, splitIntoBlocks } from './markdown'
 import { CANVAS_WIDTH, targetSizeForDraft } from './sizing'
@@ -19,6 +19,7 @@ export function fontStack(font: string) {
   if (font === 'serif') return '"Songti SC","STSong",serif'
   if (font === 'kai') return '"Kaiti SC","STKaiti",serif'
   if (font === 'custom') return '"ShiXuCustom",sans-serif'
+  if (font.startsWith('custom-')) return `"ShiXuCustom_${font.replace(/[^a-zA-Z0-9_-]/g, '_')}",sans-serif`
   return '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif'
 }
 
@@ -62,15 +63,8 @@ function clampNumber(value: number | undefined, min: number, max: number, fallba
   return Math.min(max, Math.max(min, Math.round(value as number)))
 }
 
-const COVER_FONT_WEIGHTS = {
-  title: { current: 700, light: 500 },
-  subtitle: { current: 600, light: 300 },
-  summary: { current: 600, light: 400 },
-  footer: { current: 500, light: 400 },
-} as const
-
-function coverFontWeight(part: keyof typeof COVER_FONT_WEIGHTS, mode: CoverWeightMode | undefined) {
-  return COVER_FONT_WEIGHTS[part][mode || 'current']
+function clampFontWeight(value: number | undefined, fallback: number) {
+  return clampNumber(value, 100, 900, fallback)
 }
 
 function coverSummary(draft: Draft, length: number | undefined) {
@@ -143,10 +137,10 @@ export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, tot
   const coverSubtitleFontSize = clampNumber(draft.coverSubtitleFontSize, 18, 40, 28)
   const coverSummaryFontSize = clampNumber(draft.coverSummaryFontSize, 18, 42, 29)
   const coverFooterFontSize = clampNumber(draft.coverFooterFontSize, 12, 32, 22)
-  const coverTitleFontWeight = coverFontWeight('title', draft.coverTitleFontWeight)
-  const coverSubtitleFontWeight = coverFontWeight('subtitle', draft.coverSubtitleFontWeight)
-  const coverSummaryFontWeight = coverFontWeight('summary', draft.coverSummaryFontWeight)
-  const coverFooterFontWeight = coverFontWeight('footer', draft.coverFooterFontWeight)
+  const coverTitleFontWeight = clampFontWeight(draft.coverTitleFontWeight, 700)
+  const coverSubtitleFontWeight = clampFontWeight(draft.coverSubtitleFontWeight, 300)
+  const coverSummaryFontWeight = clampFontWeight(draft.coverSummaryFontWeight, 600)
+  const coverFooterFontWeight = clampFontWeight(draft.coverFooterFontWeight, 400)
   const localRef = useRef<HTMLDivElement | null>(null)
   const headerFooterFontSize = draft.headerFooterFontSize ?? 10
 
@@ -353,7 +347,7 @@ export const Card = forwardRef<HTMLDivElement, Props>(({ draft, page, index, tot
           )}
           <article
             className="markdown-body"
-            style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }}
+            style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight, fontWeight: draft.bodyFontWeight ?? 400 }}
             dangerouslySetInnerHTML={{ __html: markdownToHtml(page, draft.contentImages) }}
           />
         </div>

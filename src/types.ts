@@ -4,7 +4,6 @@ export type HeaderAlign = 'left' | 'center' | 'right'
 export type BackgroundFit = 'cover' | 'contain' | 'fill'
 export type ContentImageFit = 'fill' | 'fit' | 'tile' | 'cover' | 'contain'
 export type BackgroundMode = 'solid' | 'gradient'
-export type CoverWeightMode = 'current' | 'light'
 
 export interface BackgroundGradientStop {
   id: string
@@ -40,10 +39,10 @@ export interface Draft {
   coverSubtitleFontSize: number
   coverSummaryFontSize: number
   coverFooterFontSize: number
-  coverTitleFontWeight: CoverWeightMode
-  coverSubtitleFontWeight: CoverWeightMode
-  coverSummaryFontWeight: CoverWeightMode
-  coverFooterFontWeight: CoverWeightMode
+  coverTitleFontWeight: number
+  coverSubtitleFontWeight: number
+  coverSummaryFontWeight: number
+  coverFooterFontWeight: number
   showCover: boolean
   showTitle: boolean
   showAuthor: boolean
@@ -55,6 +54,7 @@ export interface Draft {
   fontSize: number
   lineHeight: number
   fontFamily: string
+  bodyFontWeight: number
   textColor: string
   watermark: string
   background: string

@@ -1,4 +1,4 @@
-import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+﻿import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toPng } from 'html-to-image'
 import JSZip from 'jszip'
 import {
@@ -20,7 +20,7 @@ import { paginate, setMeasureHtml } from './pagination'
 import {
   MAX_CUSTOM_HEIGHT, MAX_CUSTOM_WIDTH, MIN_CUSTOM_SIZE, targetSizeForDraft,
 } from './sizing'
-import type { BackgroundGradientStop, CoverWeightMode, Draft } from './types'
+import type { BackgroundGradientStop, Draft } from './types'
 import xiaohongshuLogo from './assets/xiaohongshu-logo.svg'
 
 type Tab = 'content' | 'style' | 'layout'
@@ -30,6 +30,10 @@ type ContentEditorMode = 'reader' | 'source'
 type DraftPatch = Partial<Draft>
 type ContentHistoryEntry = Pick<Draft, 'content' | 'contentImages'>
 type CoverWeightKey = 'coverTitleFontWeight' | 'coverSubtitleFontWeight' | 'coverSummaryFontWeight' | 'coverFooterFontWeight'
+type CustomFontVariant = { id: string; label: string; weight: number }
+type CustomFontGroup = { id: string; name: string; label: string; variants: CustomFontVariant[] }
+const COVER_WEIGHT_KEYS: CoverWeightKey[] = ['coverTitleFontWeight', 'coverSubtitleFontWeight', 'coverSummaryFontWeight', 'coverFooterFontWeight']
+const FONT_FILE_PATTERN = /\.(ttf|otf|woff2?)$/i
 const CONTENT_IMAGE_DRAG_TYPE = 'application/x-shixu-image'
 const WORKSPACE_SPLIT_KEY = 'shixu.workspacePreviewWidth'
 const WORKSPACE_RESIZER_WIDTH = 10
@@ -54,10 +58,12 @@ const COVER_FONT_PRESET = {
   coverSummaryFontSize: 23,
   coverFooterFontSize: 16,
 }
-const COVER_WEIGHT_OPTIONS: Array<{ value: CoverWeightMode; label: string }> = [
-  { value: 'current', label: '当前' },
-  { value: 'light', label: '细一点' },
-]
+const LEGACY_COVER_WEIGHT_PRESET = {
+  coverTitleFontWeight: { current: 700, light: 500 },
+  coverSubtitleFontWeight: { current: 600, light: 300 },
+  coverSummaryFontWeight: { current: 600, light: 400 },
+  coverFooterFontWeight: { current: 500, light: 400 },
+}
 const DOC_COLOR_OPTIONS = ['#e85d4a', '#3b82f6', '#16a34a', '#9333ea']
 const PREVIEW_MODE_OPTIONS: Array<{ value: PreviewMode; label: string }> = [
   { value: 'canvas', label: '导出画布' },
@@ -65,6 +71,35 @@ const PREVIEW_MODE_OPTIONS: Array<{ value: PreviewMode; label: string }> = [
   { value: 'cover', label: '封面预览' },
 ]
 const EXAMPLE_CONTENTS = new Set([coverPageManualContent, directManualContent])
+const FONT_WEIGHT_NAMES: Record<string, number> = {
+  thin: 100,
+  hairline: 100,
+  extralight: 200,
+  ultralight: 200,
+  light: 300,
+  regular: 400,
+  normal: 400,
+  book: 400,
+  medium: 500,
+  semibold: 600,
+  demibold: 600,
+  bold: 700,
+  extrabold: 800,
+  ultrabold: 800,
+  black: 900,
+  heavy: 900,
+  浅色: 300,
+  细体: 300,
+  常规: 400,
+  标准: 400,
+  中: 500,
+  中等: 500,
+  半粗: 600,
+  加粗: 700,
+  粗体: 700,
+  特粗: 800,
+  超粗: 900,
+}
 
 function previewText(value: string, maxLength = 58) {
   const text = value
@@ -78,6 +113,17 @@ function previewText(value: string, maxLength = 58) {
   return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text
 }
 
+function normalizeFontWeight(value: unknown, fallback = 400) {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return fallback
+  return Math.min(900, Math.max(100, Math.round(numeric / 100) * 100))
+}
+
+function normalizeCoverFontWeight(key: CoverWeightKey, value: unknown) {
+  if (value === 'current' || value === 'light') return LEGACY_COVER_WEIGHT_PRESET[key][value]
+  return normalizeFontWeight(value, defaultDraft[key])
+}
+
 function normalizeDraft(value: Partial<Draft>): Draft {
   const draft = { ...defaultDraft, ...value }
   if (!VALID_RATIOS.has(draft.ratio)) draft.ratio = defaultDraft.ratio
@@ -87,6 +133,9 @@ function normalizeDraft(value: Partial<Draft>): Draft {
   }
   ;(Object.keys(COVER_FONT_PRESET) as Array<keyof typeof COVER_FONT_PRESET>).forEach(key => {
     if (draft[key] === LEGACY_COVER_FONT_PRESET[key]) draft[key] = COVER_FONT_PRESET[key]
+  })
+  COVER_WEIGHT_KEYS.forEach(key => {
+    draft[key] = normalizeCoverFontWeight(key, (value as Record<string, unknown>)[key])
   })
   if (draft.content.includes(LEGACY_SAMPLE_BREAK)) {
     draft.content = draft.content.replace(LEGACY_SAMPLE_BREAK, MIGRATED_SAMPLE_BREAK)
@@ -156,6 +205,170 @@ async function optimizeImage(file: File, maxSide: number, quality: number) {
   } finally {
     URL.revokeObjectURL(objectUrl)
   }
+}
+
+function readUint16(view: DataView, offset: number) {
+  return offset + 2 <= view.byteLength ? view.getUint16(offset, false) : 0
+}
+
+function readUint32(view: DataView, offset: number) {
+  return offset + 4 <= view.byteLength ? view.getUint32(offset, false) : 0
+}
+
+function tableTag(view: DataView, offset: number) {
+  return String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3),
+  )
+}
+
+function decodeUtf16Be(bytes: Uint8Array) {
+  let value = ''
+  for (let index = 0; index + 1 < bytes.length; index += 2) {
+    value += String.fromCharCode((bytes[index] << 8) | bytes[index + 1])
+  }
+  return value
+}
+
+function decodeFontName(bytes: Uint8Array, platformId: number) {
+  const value = platformId === 0 || platformId === 3
+    ? decodeUtf16Be(bytes)
+    : new TextDecoder('latin1').decode(bytes)
+  return value.replace(/\0/g, '').trim()
+}
+
+function cleanWeightKey(value: string) {
+  return value.toLowerCase().replace(/[\s_-]/g, '')
+}
+
+function fontWeightFromName(value: string) {
+  const compact = cleanWeightKey(value)
+  const matched = Object.entries(FONT_WEIGHT_NAMES).find(([name]) => compact.includes(cleanWeightKey(name)))
+  return matched?.[1]
+}
+
+function fontTable(view: DataView, tag: string) {
+  if (view.byteLength < 12) return null
+  const signature = readUint32(view, 0)
+  if (![0x00010000, 0x4f54544f, 0x74727565].includes(signature)) return null
+  const tableCount = readUint16(view, 4)
+  for (let index = 0; index < tableCount; index++) {
+    const recordOffset = 12 + index * 16
+    if (recordOffset + 16 > view.byteLength) break
+    if (tableTag(view, recordOffset) !== tag) continue
+    const offset = readUint32(view, recordOffset + 8)
+    const length = readUint32(view, recordOffset + 12)
+    if (offset + length > view.byteLength) return null
+    return new DataView(view.buffer, view.byteOffset + offset, length)
+  }
+  return null
+}
+
+function parseNameTable(view: DataView) {
+  const names = new Map<number, string[]>()
+  const nameTable = fontTable(view, 'name')
+  if (!nameTable || nameTable.byteLength < 6) return names
+  const count = readUint16(nameTable, 2)
+  const stringOffset = readUint16(nameTable, 4)
+  for (let index = 0; index < count; index++) {
+    const recordOffset = 6 + index * 12
+    if (recordOffset + 12 > nameTable.byteLength) break
+    const platformId = readUint16(nameTable, recordOffset)
+    const languageId = readUint16(nameTable, recordOffset + 4)
+    const nameId = readUint16(nameTable, recordOffset + 6)
+    const length = readUint16(nameTable, recordOffset + 8)
+    const offset = readUint16(nameTable, recordOffset + 10)
+    const start = stringOffset + offset
+    if (start + length > nameTable.byteLength) continue
+    const decoded = decodeFontName(new Uint8Array(nameTable.buffer, nameTable.byteOffset + start, length), platformId)
+    if (!decoded) continue
+    const list = names.get(nameId) || []
+    if ((languageId === 0x409 || !list.length) && !list.includes(decoded)) list.unshift(decoded)
+    else if (!list.includes(decoded)) list.push(decoded)
+    names.set(nameId, list)
+  }
+  return names
+}
+
+function firstFontName(names: Map<number, string[]>, ids: number[]) {
+  for (const id of ids) {
+    const value = names.get(id)?.[0]
+    if (value) return value
+  }
+  return ''
+}
+
+function parseVariableFontInstances(view: DataView, names: Map<number, string[]>) {
+  const fvar = fontTable(view, 'fvar')
+  if (!fvar || fvar.byteLength < 16) return []
+  const axesOffset = readUint16(fvar, 4)
+  const axisCount = readUint16(fvar, 8)
+  const axisSize = readUint16(fvar, 10)
+  const instanceCount = readUint16(fvar, 12)
+  const instanceSize = readUint16(fvar, 14)
+  let weightAxisIndex = -1
+  for (let axisIndex = 0; axisIndex < axisCount; axisIndex++) {
+    const axisOffset = axesOffset + axisIndex * axisSize
+    if (axisOffset + 20 > fvar.byteLength) break
+    if (tableTag(fvar, axisOffset) === 'wght') weightAxisIndex = axisIndex
+  }
+  if (weightAxisIndex < 0) return []
+  const instancesOffset = axesOffset + axisCount * axisSize
+  const variants: CustomFontVariant[] = []
+  for (let instanceIndex = 0; instanceIndex < instanceCount; instanceIndex++) {
+    const instanceOffset = instancesOffset + instanceIndex * instanceSize
+    if (instanceOffset + 4 + axisCount * 4 > fvar.byteLength) break
+    const nameId = readUint16(fvar, instanceOffset)
+    const rawWeight = readUint32(fvar, instanceOffset + 4 + weightAxisIndex * 4)
+    const weight = normalizeFontWeight(rawWeight / 65536, 400)
+    const label = firstFontName(names, [nameId]) || `Weight ${weight}`
+    variants.push({ id: `${weight}-${label}-${instanceIndex}`, label, weight })
+  }
+  return variants
+}
+
+function parseFontMetadata(data: ArrayBuffer, fileName: string) {
+  const view = new DataView(data)
+  const names = parseNameTable(view)
+  const subfamily = firstFontName(names, [17, 2])
+  const family = firstFontName(names, [16, 1])
+  const os2 = fontTable(view, 'OS/2')
+  const os2Weight = os2 && os2.byteLength >= 6 ? readUint16(os2, 4) : 0
+  const fallbackLabel = fileName.replace(/\.[^.]+$/, '')
+  const label = subfamily || fallbackLabel
+  const namedWeight = fontWeightFromName(`${subfamily} ${fileName}`)
+  const weight = normalizeFontWeight(namedWeight ?? (os2Weight || 400), 400)
+  const variants = parseVariableFontInstances(view, names)
+  return {
+    family: family || fallbackLabel,
+    label,
+    weight,
+    variants: variants.length ? variants : [{ id: `${weight}-${label}`, label, weight }],
+  }
+}
+
+function uniqueFontVariants(variants: CustomFontVariant[]) {
+  const seen = new Set<string>()
+  return variants
+    .filter(variant => {
+      const key = `${variant.weight}-${variant.label}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .sort((a, b) => a.weight - b.weight || a.label.localeCompare(b.label))
+}
+
+function closestFontVariantWeight(value: number, variants: CustomFontVariant[]) {
+  return variants.reduce((best, variant) => (
+    Math.abs(variant.weight - value) < Math.abs(best - value) ? variant.weight : best
+  ), variants[0]?.weight ?? value)
+}
+
+function customFontCssName(groupId: string) {
+  return `ShiXuCustom_${groupId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 }
 
 function textareaDropPlacement(textarea: HTMLTextAreaElement, clientX: number, clientY: number) {
@@ -282,6 +495,9 @@ function inlineNodeToMarkdown(node: Node): string {
   if (tag === 'code') return `\`${textFromNode(node)}\``
   if (tag === 'span') {
     const hex = markdownColorFromCss(node.style.color)
+    const weight = node.style.fontWeight ? normalizeFontWeight(node.style.fontWeight, 0) : 0
+    if (hex && weight) return `<span style="color:${hex};font-weight:${weight}">${value}</span>`
+    if (weight) return `<span style="font-weight:${weight}">${value}</span>`
     return hex ? `{${hex}|${value}}` : value
   }
   if (tag === 'font') {
@@ -406,12 +622,13 @@ function App() {
   const [tab, setTab] = useState<Tab>('content')
   const [saved, setSaved] = useState(true)
   const [busy, setBusy] = useState('')
-  const [fontName, setFontName] = useState('')
+  const [customFontGroups, setCustomFontGroups] = useState<CustomFontGroup[]>([])
   const [colorMode, setColorMode] = useState<ColorMode>('rgb')
   const [previewMode, setPreviewMode] = useState<PreviewMode>('canvas')
   const [contentEditorMode, setContentEditorMode] = useState<ContentEditorMode>('reader')
   const [slashMenuOpen, setSlashMenuOpen] = useState(false)
   const [readerTableActive, setReaderTableActive] = useState(false)
+  const [coverWeightInputs, setCoverWeightInputs] = useState<Partial<Record<CoverWeightKey, string>>>({})
   const [hexInput, setHexInput] = useState('')
   const [backgroundEditorOpen, setBackgroundEditorOpen] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
@@ -431,6 +648,8 @@ function App() {
   const exportRefs = useRef<(HTMLDivElement | null)[]>([])
   const paginationTimer = useRef<number>()
   const contentUndoStack = useRef<ContentHistoryEntry[]>([])
+  const customFontFacesRef = useRef<Array<{ groupId: string; face: FontFace }>>([])
+  const savedReaderRange = useRef<Range | null>(null)
 
   const rememberContentHistory = useCallback((value: Draft) => {
     const last = contentUndoStack.current.at(-1)
@@ -585,6 +804,7 @@ function App() {
     draft.background?.startsWith('#') ? draft.background : backgroundStops[0]?.color,
     defaultDraft.background,
   )
+  const currentCustomFontGroup = customFontGroups.find(group => group.id === draft.fontFamily)
 
   useEffect(() => {
     setHexInput(normalizeHexColor(currentTextColor).slice(1).toUpperCase())
@@ -602,22 +822,74 @@ function App() {
     }
   }
 
+  const updateCoverWeightInput = (key: CoverWeightKey, value: string) => {
+    const next = value.replace(/\D/g, '').slice(0, 3)
+    setCoverWeightInputs(inputs => ({ ...inputs, [key]: next }))
+    const numeric = Number(next)
+    if (next.length === 3 && numeric >= 100 && numeric <= 900) {
+      patch({ [key]: numeric } as DraftPatch)
+    }
+  }
+
+  const commitCoverWeightInput = (key: CoverWeightKey) => {
+    const next = normalizeFontWeight(coverWeightInputs[key], defaultDraft[key])
+    patch({ [key]: next } as DraftPatch)
+    setCoverWeightInputs(inputs => {
+      const rest = { ...inputs }
+      delete rest[key]
+      return rest
+    })
+  }
+
+  const renderCustomFontWeightSelect = (
+    value: number,
+    onChange: (weight: number) => void,
+  ) => {
+    if (!currentCustomFontGroup?.variants.length) return null
+    const current = normalizeFontWeight(value, 400)
+    const selectedVariant = currentCustomFontGroup.variants.reduce((best, variant) => (
+      Math.abs(variant.weight - current) < Math.abs(best.weight - current) ? variant : best
+    ), currentCustomFontGroup.variants[0])
+    return (
+      <select
+        aria-label="字重"
+        value={selectedVariant.id}
+        onChange={event => {
+          const variant = currentCustomFontGroup.variants.find(item => item.id === event.target.value)
+          if (variant) onChange(variant.weight)
+        }}
+      >
+        {currentCustomFontGroup.variants.map(variant => (
+          <option key={variant.id} value={variant.id}>{variant.label}</option>
+        ))}
+      </select>
+    )
+  }
+
   const renderCoverWeightControl = (key: CoverWeightKey) => {
-    const current = draft[key] ?? defaultDraft[key]
+    const current = normalizeFontWeight(draft[key], defaultDraft[key])
+    if (currentCustomFontGroup?.variants.length) {
+      return (
+        <div className="cover-weight-field">
+          <span>字重</span>
+          <div className="cover-weight-options">
+            {renderCustomFontWeightSelect(current, weight => patch({ [key]: weight } as DraftPatch))}
+          </div>
+        </div>
+      )
+    }
     return (
       <div className="cover-weight-field">
         <span>字重</span>
         <div className="cover-weight-options">
-          {COVER_WEIGHT_OPTIONS.map(option => (
-            <button
-              type="button"
-              key={option.value}
-              className={current === option.value ? 'active' : ''}
-              onClick={() => patch({ [key]: option.value } as DraftPatch)}
-            >
-              {option.label}
-            </button>
-          ))}
+          <input
+            aria-label="字重"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            value={coverWeightInputs[key] ?? String(current)}
+            onChange={event => updateCoverWeightInput(key, event.target.value)}
+            onBlur={() => commitCoverWeightInput(key)}
+          />
         </div>
       </div>
     )
@@ -834,17 +1106,66 @@ function App() {
   }
 
   const onFont = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    if (!file) return
-    const data = await file.arrayBuffer()
-    const face = new FontFace('ShiXuCustom', data)
-    await face.load()
-    document.fonts.add(face)
-    setFontName(file.name)
-    patch({ fontFamily: 'custom' })
-    repaginate()
-  }
+    const files = Array.from(event.target.files || []).filter(file => FONT_FILE_PATTERN.test(file.name))
+    if (!files.length) return
+    try {
+      customFontFacesRef.current.forEach(item => document.fonts.delete(item.face))
+      const faces: Array<{ groupId: string; face: FontFace }> = []
+      const groupMap = new Map<string, { id: string; name: string; variants: CustomFontVariant[] }>()
 
+      for (const file of files) {
+        const data = await file.arrayBuffer()
+        const metadata = parseFontMetadata(data, file.name)
+        const group = groupMap.get(metadata.family) || {
+          id: `custom-${groupMap.size}`,
+          name: metadata.family,
+          variants: [],
+        }
+        groupMap.set(metadata.family, group)
+
+        const variantWeights = metadata.variants.map(variant => variant.weight)
+        const faceWeight = metadata.variants.length > 1
+          ? `${Math.min(...variantWeights)} ${Math.max(...variantWeights)}`
+          : String(metadata.weight)
+        const face = new FontFace(customFontCssName(group.id), data, { weight: faceWeight })
+        await face.load()
+        document.fonts.add(face)
+        faces.push({ groupId: group.id, face })
+        group.variants.push(...metadata.variants.map(variant => ({
+          ...variant,
+          id: `${file.name}-${variant.id}`,
+        })))
+      }
+
+      const nextGroups = Array.from(groupMap.values()).map(group => {
+        const variants = uniqueFontVariants(group.variants)
+        return {
+          ...group,
+          variants,
+          label: `${group.name} · ${variants.length} 个字重`,
+        }
+      })
+      const firstGroup = nextGroups[0]
+      const currentGroup = nextGroups.find(group => group.id === draft.fontFamily) || firstGroup
+      if (!currentGroup) return
+
+      customFontFacesRef.current = faces
+      setCustomFontGroups(nextGroups)
+      patch({
+        fontFamily: currentGroup.id,
+        coverTitleFontWeight: closestFontVariantWeight(draft.coverTitleFontWeight, currentGroup.variants),
+        coverSubtitleFontWeight: closestFontVariantWeight(draft.coverSubtitleFontWeight, currentGroup.variants),
+        coverSummaryFontWeight: closestFontVariantWeight(draft.coverSummaryFontWeight, currentGroup.variants),
+        coverFooterFontWeight: closestFontVariantWeight(draft.coverFooterFontWeight, currentGroup.variants),
+        bodyFontWeight: closestFontVariantWeight(draft.bodyFontWeight, currentGroup.variants),
+      })
+      repaginate()
+    } catch {
+      alert('字体读取失败，请换一个 TTF / OTF / WOFF / WOFF2 文件重试。')
+    } finally {
+      event.target.value = ''
+    }
+  }
   const onBackgroundImage = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
@@ -923,6 +1244,40 @@ function App() {
     reader.focus()
     document.execCommand(command, false, value)
     syncReaderContent(reader)
+  }
+
+  const rememberReaderSelectionRange = () => {
+    const reader = readerRef.current
+    const selection = window.getSelection()
+    if (!reader || !selection || selection.rangeCount === 0) return
+    const range = selection.getRangeAt(0)
+    if (!reader.contains(range.commonAncestorContainer)) return
+    savedReaderRange.current = range.cloneRange()
+  }
+
+  const applyReaderFontWeight = (weight: number) => {
+    const reader = readerRef.current
+    if (!reader) return
+    reader.focus()
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    if (savedReaderRange.current) selection?.addRange(savedReaderRange.current)
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    if (!reader.contains(range.commonAncestorContainer)) return
+    const span = document.createElement('span')
+    span.style.fontWeight = String(weight)
+    span.append(range.extractContents())
+    range.insertNode(span)
+    range.selectNodeContents(span)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    syncReaderContent(reader)
+  }
+
+  const applyReaderFontWeightVariant = (variantId: string) => {
+    const variant = currentCustomFontGroup?.variants.find(item => item.id === variantId)
+    if (variant) applyReaderFontWeight(variant.weight)
   }
 
   const formatReaderBlock = (tag: 'h1' | 'h2' | 'h3' | 'p') => {
@@ -1724,6 +2079,26 @@ function App() {
                             title={`文字颜色 ${color}`}
                           />
                         ))}
+                        {currentCustomFontGroup?.variants.length ? (
+                          <>
+                            <select
+                              className="doc-weight-select"
+                              aria-label="字重"
+                              defaultValue=""
+                              onPointerDown={rememberReaderSelectionRange}
+                              onFocus={rememberReaderSelectionRange}
+                              onChange={event => {
+                                applyReaderFontWeightVariant(event.currentTarget.value)
+                                event.currentTarget.value = ''
+                              }}
+                            >
+                              <option value="" disabled>字重</option>
+                              {currentCustomFontGroup.variants.map(variant => (
+                                <option key={variant.id} value={variant.id}>{variant.label}</option>
+                              ))}
+                            </select>
+                          </>
+                        ) : null}
                         <i />
                         <button type="button" onMouseDown={event => event.preventDefault()} onClick={insertReaderTable} title="插入表格"><Table2 size={17} /></button>
                         {readerTableActive && (
@@ -1749,7 +2124,7 @@ function App() {
                         <article
                           ref={readerRef}
                           className="markdown-body reader-markdown"
-                          style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }}
+                          style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight, fontWeight: draft.bodyFontWeight ?? defaultDraft.bodyFontWeight }}
                           contentEditable
                           suppressContentEditableWarning
                           role="textbox"
@@ -1759,10 +2134,18 @@ function App() {
                             syncReaderContent(event.currentTarget)
                             updateSlashMenu(event.currentTarget)
                             refreshReaderTableActive()
+                            rememberReaderSelectionRange()
                           }}
                           onKeyDown={onReaderKeyDown}
-                          onKeyUp={refreshReaderTableActive}
-                          onClick={refreshReaderTableActive}
+                          onKeyUp={() => {
+                            refreshReaderTableActive()
+                            rememberReaderSelectionRange()
+                          }}
+                          onMouseUp={rememberReaderSelectionRange}
+                          onClick={() => {
+                            refreshReaderTableActive()
+                            rememberReaderSelectionRange()
+                          }}
                           onPointerDown={startReaderTableColumnResize}
                           onBlur={event => {
                             syncReaderContent(event.currentTarget)
@@ -2045,7 +2428,11 @@ function App() {
                   </select></label>
                   <label><span>字体</span><select value={draft.fontFamily} onChange={e => patch({ fontFamily: e.target.value })}>
                     <option value="system">系统黑体</option><option value="serif">宋体</option><option value="kai">楷体</option>
-                    <option value="custom" disabled={!fontName}>自定义字体{fontName ? ` · ${fontName}` : ''}</option>
+                    {customFontGroups.length ? customFontGroups.map(group => (
+                      <option key={group.id} value={group.id}>{group.label}</option>
+                    )) : (
+                      <option value="custom" disabled>自定义字体</option>
+                    )}
                   </select></label>
                 </div>
                 <div className="background-upload">
@@ -2072,7 +2459,22 @@ function App() {
                     <option value="fill">拉伸填充</option>
                   </select></label>
                 )}
-                <label className="font-upload"><span><Upload size={16} /> 上传本地字体</span><small>支持 TTF / OTF / WOFF / WOFF2，仅在当前浏览器会话使用</small><input type="file" accept=".ttf,.otf,.woff,.woff2" onChange={onFont} /></label>
+                <div className="font-upload">
+                  <div>
+                    <span><Upload size={16} /> 上传本地字体</span>
+                    <small>支持选择字体文件或字体文件夹，仅在当前浏览器会话使用</small>
+                  </div>
+                  <div className="font-upload-actions">
+                    <label className="upload-button">
+                      选择文件
+                      <input type="file" accept=".ttf,.otf,.woff,.woff2" multiple onChange={onFont} />
+                    </label>
+                    <label className="upload-button">
+                      选择文件夹
+                      <input type="file" multiple webkitdirectory="" directory="" onChange={onFont} />
+                    </label>
+                  </div>
+                </div>
                 <div className="field-grid two">
                   <label><span>字号 <b>{draft.fontSize}px</b></span><input type="range" min="12" max="24" value={draft.fontSize} onChange={e => patch({ fontSize: Number(e.target.value) })} /></label>
                   <label><span>行高 <b>{draft.lineHeight.toFixed(1)}</b></span><input type="range" min="1.2" max="2.5" step="0.1" value={draft.lineHeight} onChange={e => patch({ lineHeight: Number(e.target.value) })} /></label>
@@ -2151,6 +2553,11 @@ function App() {
                           </label>
                           {renderCoverWeightControl('coverFooterFontWeight')}
                         </div>
+                        <p className="cover-weight-hint">
+                          {currentCustomFontGroup?.variants.length
+                            ? '字重选项来自上传字体文件；如果没有解析到命名，会使用文件名作为兜底。'
+                            : '实际效果取决于所选字体，部分字体在 600 以上会显示为相同粗细。'}
+                        </p>
                       </div>
                     )}
                     {!draft.coverPageEnabled && (
@@ -2257,7 +2664,7 @@ function MeasureCard({ draft, first = false, articleRef }: { draft: Draft; first
             {draft.showAuthor && draft.author && <p className="author-line" style={{ fontSize: draft.metaFontSize }}>by {draft.author}</p>}
           </div>
         )}
-        <article ref={articleRef} className="markdown-body measure-article" style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight }} />
+        <article ref={articleRef} className="markdown-body measure-article" style={{ fontSize: draft.fontSize, lineHeight: draft.lineHeight, fontWeight: draft.bodyFontWeight ?? defaultDraft.bodyFontWeight }} />
       </div>
       {(draft.showFooter || draft.showPageNumber) && (
         <div className="card-footer" style={{ fontSize: headerFooterFontSize }}>
